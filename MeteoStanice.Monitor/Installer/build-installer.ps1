@@ -22,8 +22,14 @@ $projectDir = Split-Path -Parent $PSScriptRoot
 $project = Join-Path $projectDir "MeteoStanice.Monitor.csproj"
 
 Write-Host "1/2 Publikace aplikace (Release, win-x64, self-contained)..." -ForegroundColor Cyan
-dotnet publish $project -p:PublishProfile=FolderProfile -p:Version=$Version
-if ($LASTEXITCODE -ne 0) { throw "dotnet publish selhal." }
+$log = Join-Path $PSScriptRoot "publish.log"
+dotnet publish $project -p:PublishProfile=FolderProfile -p:Version=$Version "-flp:logfile=$log;verbosity=normal;encoding=UTF-8"
+if ($LASTEXITCODE -ne 0) {
+    Write-Host ""
+    Write-Host "Chyby sestaveni (cely log: $log):" -ForegroundColor Red
+    Select-String -Path $log -Pattern ": error " | ForEach-Object { Write-Host $_.Line -ForegroundColor Red }
+    throw "dotnet publish selhal."
+}
 
 $iscc = @(
     "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
