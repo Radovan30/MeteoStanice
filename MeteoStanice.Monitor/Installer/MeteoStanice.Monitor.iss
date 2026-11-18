@@ -51,14 +51,14 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Name: "autostart"; Description: "Spouštět automaticky po přihlášení do Windows (např. jako widget na ploše)"; GroupDescription: "Další možnosti:"
 
 [Files]
-; Aplikace (jeden soubor, .NET je pribaleny – self-contained publish).
+; Aplikace (.NET je pribaleny – self-contained publish; knihovny kopiruje radek "Pripadne dalsi soubory" nize).
 Source: "{#PublishDir}\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
 ; Konfigurace: pri aktualizaci se NEPREPISE, aby zustalo nastaveni pripojeni k DB, vysky a barev.
 Source: "{#PublishDir}\appsettings.json"; DestDir: "{app}"; Flags: onlyifdoesntexist
 ; Lokalni connection string s heslem (jen pokud existuje pri buildu, neni v Gitu)
 Source: "{#PublishDir}\appsettings.Local.json"; DestDir: "{app}"; Flags: onlyifdoesntexist skipifsourcedoesntexist
 Source: "{#PublishDir}\Sounds\*"; DestDir: "{app}\Sounds"; Flags: ignoreversion recursesubdirs
-; Pripadne dalsi soubory z publikace (nativni knihovny apod.).
+; Ostatni soubory z publikace (knihovny .NET a aplikace, nativni knihovny).
 Source: "{#PublishDir}\*"; Excludes: "{#AppExe},appsettings.json,appsettings.Local.json,Sounds\*,*.pdb"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs skipifsourcedoesntexist
 ; SQL skript s triggery pro okamzite obnovovani (spousti se rucne v DB).
 Source: "..\Database\monitor-notify.sql"; DestDir: "{app}\Database"; Flags: ignoreversion

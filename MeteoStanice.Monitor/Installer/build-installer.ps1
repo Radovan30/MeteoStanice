@@ -3,7 +3,7 @@
   Sestavi instalator MeteoStanice Monitor.
 
 .DESCRIPTION
-  1. dotnet publish s profilem FolderProfile (Release, win-x64, self-contained, jeden .exe)
+  1. dotnet publish s profilem FolderProfile (Release, win-x64, self-contained, .exe s knihovnami)
   2. kompilace Inno Setup skriptu MeteoStanice.Monitor.iss
   Vysledek: MeteoStanice.Monitor\bin\Installer\MeteoStanice.Monitor-Setup-<verze>.exe
 
@@ -20,6 +20,10 @@ param(
 $ErrorActionPreference = "Stop"
 $projectDir = Split-Path -Parent $PSScriptRoot
 $project = Join-Path $projectDir "MeteoStanice.Monitor.csproj"
+
+# Cista slozka publikace, aby se do instalatoru nedostaly soubory ze starsich publikaci.
+$publishDir = Join-Path $projectDir "bin\Release\publish\win-x64"
+if (Test-Path $publishDir) { Remove-Item $publishDir -Recurse -Force }
 
 Write-Host "1/2 Publikace aplikace (Release, win-x64, self-contained)..." -ForegroundColor Cyan
 $log = Join-Path $PSScriptRoot "publish.log"
