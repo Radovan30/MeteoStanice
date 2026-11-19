@@ -1,0 +1,4 @@
+data/
+vysledky*/
+.venv/
+__pycache__/

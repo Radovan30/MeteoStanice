@@ -18,6 +18,7 @@ Podrobný technický popis (architektura, protokol, databáze, kontrola kvality,
 | `MeteoStanice.Backend.sln` | Solution pro API, knihovny, Monitor a Web |
 | `docker-compose.yml` | Lokální PostgreSQL 17 + API |
 | `docs/` | Dokumentace systému |
+| `analysis/` | Analytická část v Pythonu: porovnání stanic a výběr referenční stanice ([README](analysis/README.md)) |
 
 ## Rychlé spuštění backendu
 
