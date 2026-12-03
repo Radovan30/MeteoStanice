@@ -1,4 +1,23 @@
-# Analytická část – porovnání stanic a výběr referenční stanice
+# Analytická část
+
+| Skript | Účel |
+|---|---|
+| `prepare_db_export.py` | převod exportu tabulek z databáze (CSV bez hlavičky) na čitelný soubor se záhlavím; označí vzorky z doby podpětí |
+| `quality_stats.py` | kontrola kvality (úplnost, mezery, události, zpoždění) a popisná statistika, denní chod, korelace, volba okna |
+| `reference_station.py` | porovnání stanic při kolokaci a výběr referenční stanice |
+| `anomaly_detection.py` | detekce anomálií (rozsah, Hampel, porovnání stanic, zamrzlá hodnota, CUSUM, Isolation Forest, výpadky), epizody a vyhodnocení proti anotacím |
+| `generate_demo_data.py` | simulovaná data pro test (nepatří do práce) |
+
+`quality_stats.py` a `anomaly_detection.py` čtou přímo složku s exporty tabulek (`SensorSamples*`, `Stations*`, `DeviceEvents*`, volitelně `StationAnnotations*`):
+
+```powershell
+python quality_stats.py "C:\cesta\Databaze_csv" vysledky\Kvalita_a_statistika --from 2026-11-18T19:40:00
+python anomaly_detection.py "C:\cesta\Databaze_csv" vysledky\Detekce_anomalii --from 2026-11-18T19:40:00
+```
+
+Parametry detektorů jsou na začátku `anomaly_detection.py` (`PARAMS`) a zapisují se do `vysledky.json`. Anotace `InducedAnomaly` a `SensorFault` ze `StationAnnotations` (export se záhlavím z `/api/annotations/export.csv`) slouží jako referenční anomálie pro precision, recall a zpoždění detekce.
+
+## Porovnání stanic a výběr referenční stanice
 
 Skript `reference_station.py` vyhodnotí souběžné měření stanic umístěných vedle sebe (kolokace) a seřadí stanice podle kritérií stanovených předem. Vstupem je export surových 10s vzorků z API. Původní data nemění, výstup ukládá do nové složky s časem běhu.
 

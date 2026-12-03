@@ -34,7 +34,7 @@ SAMPLE_COLUMNS = [
 ]
 STATION_COLUMNS = ["StationGuid", "StationCode", "Name", "LocationText", "HardwareId", "FirmwareVersion", "CreatedAt",
                    "LastSeenAt", "IsActive", "Id", "ProtocolVersion", "Sps30CorrectionPercent"]
-EVENT_COLUMNS = ["SequenceNumber", "OccurredAt", "Severity", "Category", "Code", "Source", "Message", "CreatedAt",
+EVENT_COLUMNS = ["SequenceNumber", "OccurredAt", "Severity", "Category", "Code", "Component", "Message", "CreatedAt",
                  "ResolvedAt", "Id", "StationId", "EventGuid"]
 TEXT_COLUMNS = {"Id", "StationId", "BatteryLow", "PowerSource", "Sht40Status", "Bmp280Status", "Sps30Status",
                 "Status", "LastReceivedAt", "MeasuredAt", "CreatedAt"}
@@ -54,15 +54,19 @@ def single(folder: Path, prefix: str) -> Path:
     return files[-1]
 
 
+# Udalost napajeni vznika az po nekolika ctenich napeti (debounce), proto interval zacina o tuto dobu drive.
+POWER_EVENT_LEAD = pd.Timedelta(seconds=30)
+
+
 def power_windows(events: pd.DataFrame) -> list[tuple[str, pd.Timestamp, pd.Timestamp]]:
-    """Intervaly od MainsPowerLost/BatteryLow do MainsPowerRestored (nebo restartu) pro kazdou stanici."""
+    """Intervaly od MainsPowerLost/BatteryLow (minus POWER_EVENT_LEAD) do MainsPowerRestored (nebo restartu)."""
     windows = []
     events = events.sort_values("OccurredAt")
     for station, group in events.groupby("StationId"):
         start = None
         for _, row in group.iterrows():
             if row["Code"] in ("MainsPowerLost", "BatteryLow") and start is None:
-                start = row["OccurredAt"]
+                start = row["OccurredAt"] - POWER_EVENT_LEAD
             elif row["Code"] in ("MainsPowerRestored", "DeviceStarted", "DeviceRestarted") and start is not None:
                 windows.append((station, start, row["OccurredAt"]))
                 start = None
