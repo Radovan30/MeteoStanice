@@ -501,7 +501,7 @@ Tělo hlavní smyčky je od firmwaru 0.4.1 v bloku `try/catch`. Jedna nečekaná
 
 Samostatné vlákno `NanoMainLoopWatchdog` každých 10 s kontroluje, že hlavní smyčka od minulé kontroly prošla alespoň jedním cyklem. Používá počítadlo cyklů, ne čas, protože se hodiny při NTP synchronizaci posouvají. Když smyčka 180 s neproběhne (zablokované síťové nebo I2C volání, uváznutí), watchdog uloží událost `DeviceRestarted` se zdrojem `Watchdog` a důvodem (čeká na uložení nejvýš 5 s) a provede tvrdý restart (`Power.RebootDevice(RebootOption.NormalReboot)`). Během setup režimu je dohled pozastavený, protože portál blokuje smyčku záměrně.
 
-Důvodem bylo zaseknutí stanice 19. 11. 2026: přestala vzorkovat bez jakékoli události a obnovila se až po ručním restartu. Restart watchdogem se v datech projeví jako událost a krátká mezera, ne jako mnohahodinový výpadek. Softwarový watchdog nepomůže, pokud uvázne celý runtime nanoFramework; to by vyžadovalo hardwarový watchdog čipu.
+Důvodem byla dvě zaseknutí bez jakékoli události: 19. 11. 2026 stanice 002 (obnova až ručním restartem) a 24. 11. 2026 stanice 001 a 003 při výpadku databáze a API (77 min). Stanice 002 v druhém případě měřila dál a data dodala z fronty, takže nedostupný server sám o sobě měření nezastavuje; příčinu zablokování smyčky se z dat určit nepodařilo. Restart watchdogem se v datech projeví jako událost a krátká mezera, ne jako mnohahodinový výpadek. Softwarový watchdog nepomůže, pokud uvázne celý runtime nanoFramework; to by vyžadovalo hardwarový watchdog čipu.
 
 ## 12. Lokální fronty a upload worker
 
