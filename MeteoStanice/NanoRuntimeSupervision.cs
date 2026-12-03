@@ -1,5 +1,7 @@
 using System;
 using System.Diagnostics;
+using System.Threading;
+using nanoFramework.Runtime.Native;
 
 namespace MeteoStanice
 {
@@ -201,6 +203,156 @@ namespace MeteoStanice
         {
             public bool Failed { get; set; }
             public int ConsecutiveFailures { get; set; }
+        }
+    }
+    /// <summary>
+    /// Software watchdog of the main sampling loop. The loop calls Feed() once per cycle; a separate
+    /// thread checks every 10 s that the feed counter moved. When it has not moved for the limit, the
+    /// watchdog stores a DeviceRestarted event (best effort, at most 5 s) and reboots the device.
+    /// A counter is used instead of DateTime because the clock jumps when NTP sets it.
+    /// </summary>
+    public sealed class NanoMainLoopWatchdog
+    {
+        private const int CheckPeriodMilliseconds = 10000;
+        private const int ReportWaitMilliseconds = 5000;
+
+        private readonly object _sync = new object();
+        private readonly NanoDeviceEventService _eventService;
+        private readonly int _limitChecks;
+        private int _beats;
+        private bool _suspended;
+        private bool _rebooting;
+        private bool _reported;
+        private string _stationId;
+
+        public NanoMainLoopWatchdog(NanoDeviceEventService eventService, string stationId, int limitSeconds)
+        {
+            _eventService = eventService;
+            _stationId = stationId;
+            _limitChecks = limitSeconds * 1000 / CheckPeriodMilliseconds;
+            if (_limitChecks < 2)
+            {
+                _limitChecks = 2;
+            }
+        }
+
+        /// <summary>
+        /// Station identifier used for the restart event (changes after setup).
+        /// </summary>
+        public string StationId
+        {
+            get { lock (_sync) { return _stationId; } }
+            set { lock (_sync) { _stationId = value; } }
+        }
+
+        public void Start()
+        {
+            Thread thread = new Thread(Run);
+            thread.Start();
+        }
+
+        /// <summary>
+        /// Called by the main loop on every cycle.
+        /// </summary>
+        public void Feed()
+        {
+            lock (_sync)
+            {
+                _beats++;
+            }
+        }
+
+        /// <summary>
+        /// Stops the supervision while the loop is intentionally blocked (setup portal).
+        /// </summary>
+        public void Suspend()
+        {
+            lock (_sync)
+            {
+                _suspended = true;
+            }
+        }
+
+        public void Resume()
+        {
+            lock (_sync)
+            {
+                _suspended = false;
+                _beats++;
+            }
+        }
+
+        /// <summary>
+        /// Stores the reason as a DeviceRestarted event (waits at most 5 s, the event service may be
+        /// the blocked part) and performs a hard reset.
+        /// </summary>
+        public void Reboot(string reason)
+        {
+            lock (_sync)
+            {
+                if (_rebooting)
+                {
+                    return;
+                }
+
+                _rebooting = true;
+            }
+
+            Debug.WriteLine(reason);
+            string stationId = StationId;
+            Thread reporter = new Thread(() =>
+            {
+                try
+                {
+                    _eventService.Report(stationId, DeviceEventSeverity.Warning, DeviceEventCategory.System, DeviceEventCode.DeviceRestarted, "Watchdog", reason);
+                }
+                catch (Exception exception)
+                {
+                    Debug.WriteLine("Watchdog: udalost se nepodarilo ulozit: " + exception.Message);
+                }
+
+                _reported = true;
+            });
+            reporter.Start();
+
+            int waited = 0;
+            while (!_reported && waited < ReportWaitMilliseconds)
+            {
+                Thread.Sleep(100);
+                waited += 100;
+            }
+
+            Power.RebootDevice(RebootOption.NormalReboot);
+        }
+
+        private void Run()
+        {
+            int lastBeats = -1;
+            int staleChecks = 0;
+            while (true)
+            {
+                Thread.Sleep(CheckPeriodMilliseconds);
+                int beats;
+                bool suspended;
+                lock (_sync)
+                {
+                    beats = _beats;
+                    suspended = _suspended;
+                }
+
+                if (suspended || beats != lastBeats)
+                {
+                    lastBeats = beats;
+                    staleChecks = 0;
+                    continue;
+                }
+
+                staleChecks++;
+                if (staleChecks >= _limitChecks)
+                {
+                    Reboot("Watchdog: hlavni smycka neodpovida " + (staleChecks * CheckPeriodMilliseconds / 1000) + " s, restart stanice.");
+                }
+            }
         }
     }
 }

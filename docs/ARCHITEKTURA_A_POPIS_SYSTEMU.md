@@ -288,7 +288,7 @@ I:\meteo.cfg
 | `StationGuid` | Trvalý GUID stanice | automaticky vytvořen |
 | `DeviceHardwareId` | Trvalá identita desky | automaticky vytvořena |
 | `StationName` | Čitelný název zařízení, používá se i jako síťové jméno | `TTGO T-Display meteostanice`, po registraci kód z backendu |
-| `FirmwareVersion` | Verze firmwaru | `0.4.0` |
+| `FirmwareVersion` | Verze firmwaru | `0.4.1` |
 | `WifiSsid` | SSID provozní Wi-Fi | prázdné |
 | `WifiPassword` | Heslo provozní Wi-Fi | prázdné |
 | `UseDhcp` | Použití DHCP | `true` |
@@ -494,6 +494,14 @@ Backend určí jediný stav intervalu podle priority:
 7. jinak `Ok`.
 
 Detailnější diagnostika zůstává dostupná v samostatných počtech úspěchů, chyb a čekání. Práh 50 % pro stav intervalu je záměrně mírnější než práh 80 % kontroly kvality `LowCompleteness` (kap. 16.2).
+
+### 11.5 Ošetření chyb a watchdog (firmware 0.4.1)
+
+Tělo hlavní smyčky je od firmwaru 0.4.1 v bloku `try/catch`. Jedna nečekaná výjimka (displej, flash, napájení, NTP) proto neukončí hlavní vlákno; smyčka po 1 s pokračuje. Po pěti chybách za sebou se stanice restartuje.
+
+Samostatné vlákno `NanoMainLoopWatchdog` každých 10 s kontroluje, že hlavní smyčka od minulé kontroly prošla alespoň jedním cyklem. Používá počítadlo cyklů, ne čas, protože se hodiny při NTP synchronizaci posouvají. Když smyčka 180 s neproběhne (zablokované síťové nebo I2C volání, uváznutí), watchdog uloží událost `DeviceRestarted` se zdrojem `Watchdog` a důvodem (čeká na uložení nejvýš 5 s) a provede tvrdý restart (`Power.RebootDevice(RebootOption.NormalReboot)`). Během setup režimu je dohled pozastavený, protože portál blokuje smyčku záměrně.
+
+Důvodem bylo zaseknutí stanice 19. 11. 2026: přestala vzorkovat bez jakékoli události a obnovila se až po ručním restartu. Restart watchdogem se v datech projeví jako událost a krátká mezera, ne jako mnohahodinový výpadek. Softwarový watchdog nepomůže, pokud uvázne celý runtime nanoFramework; to by vyžadovalo hardwarový watchdog čipu.
 
 ## 12. Lokální fronty a upload worker
 

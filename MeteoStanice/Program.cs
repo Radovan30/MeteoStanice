@@ -18,6 +18,12 @@ namespace MeteoStanice
         private const int RawSampleQueueCapacity = 60;
         private const int PersistentRawSampleQueueCapacity = 4320;
         private const int RawSamplePeriodSeconds = 10;
+        // The loop feeds the watchdog every ~10 s; 3 minutes without a feed means the loop is stuck.
+        private const int MainLoopWatchdogLimitSeconds = 180;
+        private const int MaxConsecutiveLoopErrors = 5;
+        private const int LoopErrorDelayMilliseconds = 1000;
+
+        private static NanoMainLoopWatchdog s_watchdog;
 
         /// <summary>
         /// Composes services and runs the ten-second sampling loop.
@@ -101,105 +107,132 @@ namespace MeteoStanice
             uploadWorker.Start();
             PrintRuntimeValues(configuration, rawSampleQueue, persistentRawSampleQueue, eventQueue);
 
+            // Software watchdog: restarts the station when the loop below stops running (blocked network
+            // or I2C call, deadlock). Without it a hung station stays frozen until it is reset by hand.
+            s_watchdog = new NanoMainLoopWatchdog(eventService, identity.StationId, MainLoopWatchdogLimitSeconds);
+            s_watchdog.Start();
+            int consecutiveLoopErrors = 0;
+
             // Keep the app alive and run one ten-second sample step per loop.
             while (true)
             {
-                display.SetStationIdentity(identity.StationId, identity.StationName);
-                bool wifiNow = wifiSupervisor.IsConnected;
-                if (wifiNow != realWifiConnected)
+                s_watchdog.Feed();
+                s_watchdog.StationId = identity.StationId;
+                try
                 {
-                    realWifiConnected = wifiNow;
-                    eventService.ClearActive();
-                    if (realWifiConnected)
+                    display.SetStationIdentity(identity.StationId, identity.StationName);
+                    bool wifiNow = wifiSupervisor.IsConnected;
+                    if (wifiNow != realWifiConnected)
                     {
-                        eventService.Report(identity.StationId, DeviceEventSeverity.Information, DeviceEventCategory.Network, DeviceEventCode.WifiConnected, "WiFi", "Wi-Fi znovu pripojeno.");
-                        clockService.TrySynchronize(true);
+                        realWifiConnected = wifiNow;
+                        eventService.ClearActive();
+                        if (realWifiConnected)
+                        {
+                            eventService.Report(identity.StationId, DeviceEventSeverity.Information, DeviceEventCategory.Network, DeviceEventCode.WifiConnected, "WiFi", "Wi-Fi znovu pripojeno.");
+                            clockService.TrySynchronize(true);
+                        }
+                        else
+                        {
+                            eventService.Report(identity.StationId, DeviceEventSeverity.Warning, DeviceEventCategory.Network, DeviceEventCode.WifiConnectionFailed, "WiFi", "Wi-Fi spojeni ztraceno.");
+                        }
                     }
-                    else
+
+                    if (!clockSyncReported && clockService.HasEverSynchronized)
                     {
-                        eventService.Report(identity.StationId, DeviceEventSeverity.Warning, DeviceEventCategory.Network, DeviceEventCode.WifiConnectionFailed, "WiFi", "Wi-Fi spojeni ztraceno.");
+                        clockSyncReported = true;
+                        eventService.Report(identity.StationId, DeviceEventSeverity.Information, DeviceEventCategory.Time, DeviceEventCode.ClockSynchronized, "Clock", "Cas synchronizovan z NTP, vzorkovani aktivni.");
                     }
-                }
 
-                if (!clockSyncReported && clockService.HasEverSynchronized)
-                {
-                    clockSyncReported = true;
-                    eventService.Report(identity.StationId, DeviceEventSeverity.Information, DeviceEventCategory.Time, DeviceEventCode.ClockSynchronized, "Clock", "Cas synchronizovan z NTP, vzorkovani aktivni.");
-                }
+                    if (HandleSetupRequest(buttons, display, wifiHardwareDiagnostics, provisioningService, configurationStore, configurationService, identityService, rawSampleQueue, persistentRawSampleQueue, eventQueue, clockService, serverStatusService, uploadClient, uploadWorker, wifiSupervisor, eventService, ref configuration, ref identity, ref realWifiConnected, counter))
+                    {
+                        counter++;
+                        continue;
+                    }
 
-                if (HandleSetupRequest(buttons, display, wifiHardwareDiagnostics, provisioningService, configurationStore, configurationService, identityService, rawSampleQueue, persistentRawSampleQueue, eventQueue, clockService, serverStatusService, uploadClient, uploadWorker, wifiSupervisor, eventService, ref configuration, ref identity, ref realWifiConnected, counter))
-                {
+                    DateTime loopStartedAt = DateTime.UtcNow;
+                    // The power state (battery active, low battery, voltage) is only attached to the sample
+                    // and reported as an event; sampling continues unchanged because the ADC battery
+                    // detection is not reliable (low cell voltage at night while still on the cable).
+                    NanoPowerState powerState = powerService.ReadAndReport(identity.StationId);
+                    NanoSensorReadSet readSet = sensorReader.ReadCurrentSample();
+
+                    // After boot nothing is stored or sent until the SPS30 has finished its warm-up
+                    // (about 30 s, then the first valid reading), so the data start with valid PM values.
+                    if (!startupGateOpen)
+                    {
+                        startupGateLoops++;
+                        if (sensors.IsSps30Ready)
+                        {
+                            startupGateOpen = true;
+                            Debug.WriteLine("SPS30 je pripraven, zacina ukladani a odesilani vzorku.");
+                        }
+                        else if (startupGateLoops >= Sps30StartupGateMaxLoops)
+                        {
+                            startupGateOpen = true;
+                            Debug.WriteLine("SPS30 neni pripraven ani po " + Sps30StartupGateMaxLoops + " cyklech, vzorky se ukladaji bez nej.");
+                        }
+                    }
+
+                    // Without a synchronized clock the sample would carry a 1970 timestamp, collide with
+                    // other unsynchronized samples and be silently dropped as a duplicate by the API.
+                    bool timeValid = clockService.HasValidTime() && startupGateOpen;
+                    if (timeValid)
+                    {
+                        sensorEventTracker.Track(identity.StationId, readSet);
+                    }
+                    else if (counter % 6 == 0)
+                    {
+                        Debug.WriteLine(startupGateOpen ? "Cas neni synchronizovan z NTP, vzorek se neuklada." : "Ceka se na nabeh SPS30, vzorek se neuklada.");
+                    }
+
+                    NanoRawSample rawSample;
+                    if (timeValid && rawSampleBuilder.TryBuild(readSet, powerState, out rawSample))
+                    {
+                        if (rawSampleQueue.Enqueue(rawSample))
+                        {
+                            Debug.WriteLine("Raw sample #" + rawSample.SequenceNumber + " ulozen do fronty " + rawSampleQueue.Count + "/" + rawSampleQueue.Capacity + ".");
+                        }
+                        else
+                        {
+                            Debug.WriteLine("Fronta raw samples je plna, sample #" + rawSample.SequenceNumber + " zahozen. Zahozeno=" + rawSampleQueue.DroppedCount);
+                        }
+                    }
+                    display.ShowSensorStatus(readSet);
+
+                    if (HandleSetupRequest(buttons, display, wifiHardwareDiagnostics, provisioningService, configurationStore, configurationService, identityService, rawSampleQueue, persistentRawSampleQueue, eventQueue, clockService, serverStatusService, uploadClient, uploadWorker, wifiSupervisor, eventService, ref configuration, ref identity, ref realWifiConnected, counter))
+                    {
+                        counter++;
+                        continue;
+                    }
+
+                    if (buttons.IsSetupPressed())
+                    {
+                        continue;
+                    }
+
+                    displayIpAddress = realWifiConnected ? wifiHardwareDiagnostics.GetWirelessIpAddress() : "0.0.0.0";
+                    clockService.TrySynchronizeIfDue(realWifiConnected);
+                    display.ShowRuntime(counter, realWifiConnected, configuration.WifiSsid, displayIpAddress, realWifiConnected ? string.Empty : wifiHardwareDiagnostics.LastConnectionMessage, clockService.GetDisplayDate(), clockService.GetDisplayTime(), GetLocationDisplayText(configuration), powerState.BatteryActive, powerState.BatteryVoltage, powerState.HasBatteryVoltage, GetNextUploadTimeText(clockService), GetUploadStatusText(uploadClient, configuration), !startupGateOpen ? "SPS" : clockService.HasValidTime() ? GetQueueStatusText(rawSampleQueue, persistentRawSampleQueue) : "T--");
+
                     counter++;
-                    continue;
+                    SleepUntilSetupPressed(buttons, GetRuntimeLoopDelayMilliseconds(configuration, loopStartedAt));
+                    consecutiveLoopErrors = 0;
                 }
-
-                DateTime loopStartedAt = DateTime.UtcNow;
-                // The power state (battery active, low battery, voltage) is only attached to the sample
-                // and reported as an event; sampling continues unchanged because the ADC battery
-                // detection is not reliable (low cell voltage at night while still on the cable).
-                NanoPowerState powerState = powerService.ReadAndReport(identity.StationId);
-                NanoSensorReadSet readSet = sensorReader.ReadCurrentSample();
-
-                // After boot nothing is stored or sent until the SPS30 has finished its warm-up
-                // (about 30 s, then the first valid reading), so the data start with valid PM values.
-                if (!startupGateOpen)
+                catch (Exception exception)
                 {
-                    startupGateLoops++;
-                    if (sensors.IsSps30Ready)
+                    // One unexpected exception must not end the main thread (the station would stop
+                    // measuring with a frozen display). Repeated errors restart the station.
+                    consecutiveLoopErrors++;
+                    Debug.WriteLine("Chyba hlavni smycky (" + consecutiveLoopErrors + "x): " + exception.Message);
+                    // An exception thrown in setup mode must not leave the watchdog suspended.
+                    s_watchdog.Resume();
+                    if (consecutiveLoopErrors >= MaxConsecutiveLoopErrors)
                     {
-                        startupGateOpen = true;
-                        Debug.WriteLine("SPS30 je pripraven, zacina ukladani a odesilani vzorku.");
+                        s_watchdog.Reboot("Opakovana chyba hlavni smycky (" + consecutiveLoopErrors + "x): " + exception.Message);
                     }
-                    else if (startupGateLoops >= Sps30StartupGateMaxLoops)
-                    {
-                        startupGateOpen = true;
-                        Debug.WriteLine("SPS30 neni pripraven ani po " + Sps30StartupGateMaxLoops + " cyklech, vzorky se ukladaji bez nej.");
-                    }
-                }
 
-                // Without a synchronized clock the sample would carry a 1970 timestamp, collide with
-                // other unsynchronized samples and be silently dropped as a duplicate by the API.
-                bool timeValid = clockService.HasValidTime() && startupGateOpen;
-                if (timeValid)
-                {
-                    sensorEventTracker.Track(identity.StationId, readSet);
+                    Thread.Sleep(LoopErrorDelayMilliseconds);
                 }
-                else if (counter % 6 == 0)
-                {
-                    Debug.WriteLine(startupGateOpen ? "Cas neni synchronizovan z NTP, vzorek se neuklada." : "Ceka se na nabeh SPS30, vzorek se neuklada.");
-                }
-
-                NanoRawSample rawSample;
-                if (timeValid && rawSampleBuilder.TryBuild(readSet, powerState, out rawSample))
-                {
-                    if (rawSampleQueue.Enqueue(rawSample))
-                    {
-                        Debug.WriteLine("Raw sample #" + rawSample.SequenceNumber + " ulozen do fronty " + rawSampleQueue.Count + "/" + rawSampleQueue.Capacity + ".");
-                    }
-                    else
-                    {
-                        Debug.WriteLine("Fronta raw samples je plna, sample #" + rawSample.SequenceNumber + " zahozen. Zahozeno=" + rawSampleQueue.DroppedCount);
-                    }
-                }
-                display.ShowSensorStatus(readSet);
-
-                if (HandleSetupRequest(buttons, display, wifiHardwareDiagnostics, provisioningService, configurationStore, configurationService, identityService, rawSampleQueue, persistentRawSampleQueue, eventQueue, clockService, serverStatusService, uploadClient, uploadWorker, wifiSupervisor, eventService, ref configuration, ref identity, ref realWifiConnected, counter))
-                {
-                    counter++;
-                    continue;
-                }
-
-                if (buttons.IsSetupPressed())
-                {
-                    continue;
-                }
-
-                displayIpAddress = realWifiConnected ? wifiHardwareDiagnostics.GetWirelessIpAddress() : "0.0.0.0";
-                clockService.TrySynchronizeIfDue(realWifiConnected);
-                display.ShowRuntime(counter, realWifiConnected, configuration.WifiSsid, displayIpAddress, realWifiConnected ? string.Empty : wifiHardwareDiagnostics.LastConnectionMessage, clockService.GetDisplayDate(), clockService.GetDisplayTime(), GetLocationDisplayText(configuration), powerState.BatteryActive, powerState.BatteryVoltage, powerState.HasBatteryVoltage, GetNextUploadTimeText(clockService), GetUploadStatusText(uploadClient, configuration), !startupGateOpen ? "SPS" : clockService.HasValidTime() ? GetQueueStatusText(rawSampleQueue, persistentRawSampleQueue) : "T--");
-
-                counter++;
-                SleepUntilSetupPressed(buttons, GetRuntimeLoopDelayMilliseconds(configuration, loopStartedAt));
             }
         }
 
@@ -211,6 +244,12 @@ namespace MeteoStanice
             }
 
             Debug.WriteLine("Setup tlacitko stisknuto za behu, spoustim setup AP bez restartu.");
+            // The setup portal blocks the main loop for minutes by design.
+            if (s_watchdog != null)
+            {
+                s_watchdog.Suspend();
+            }
+
             // Setup mode stops measuring; the events explain the resulting gap in the data.
             eventService.ReportTransition(identity.StationId, DeviceEventSeverity.Information, DeviceEventCategory.Configuration, DeviceEventCode.SetupModeEntered, "Setup", "Setup rezim spusten tlacitkem, mereni preruseno.");
             uploadWorker.Pause(UploadWorkerPauseWaitMilliseconds);
@@ -263,6 +302,11 @@ namespace MeteoStanice
             if (provisioningResult.CancelledByButton)
             {
                 Debug.WriteLine("Setup ukoncen tlacitkem, stanice pokracuje v meteo rezimu bez restartu.");
+            }
+
+            if (s_watchdog != null)
+            {
+                s_watchdog.Resume();
             }
 
             return true;
