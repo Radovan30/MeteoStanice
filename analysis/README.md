@@ -13,7 +13,15 @@ pip install -r requirements.txt
 
 ## Data
 
-Export za období kolokace (UTC, `to` je bez posledního okamžiku):
+**Export tabulek z databáze** (CSV bez hlavičky, např. z pgAdmin: `SensorSamples`, `Stations`, `DeviceEvents`) se nejdřív převede:
+
+```powershell
+python prepare_db_export.py "C:\cesta\Databaze_csv" data\vzorky.csv
+```
+
+Převod doplní kód stanice a sloupec `ExcludedReason`. Ten označí vzorky z doby, kdy stanice podle `DeviceEvents` běžela na baterii s nízkým napětím (`MainsPowerLost`/`BatteryLow` až `MainsPowerRestored`); podpětí SPS30 dává nesmyslné hodnoty. Označené vzorky se z porovnání vynechají, ale nemažou.
+
+**Nebo export z API** za období kolokace (UTC, `to` je bez posledního okamžiku):
 
 ```
 http://192.168.0.102:32778/api/samples/export.csv?from=2026-11-20T00:00:00Z&to=2026-11-27T00:00:00Z
@@ -42,7 +50,7 @@ python reference_station.py data\demo_vzorky_SIMULACE.csv --out vysledky_demo
 3. **Společné časové kroky:** 1 min, 10 min a 1 h (citlivost na délku okna). Krok s méně než 75 % očekávaných vzorků se vynechá.
 4. **Virtuální reference:** každá stanice se porovná s mediánem *ostatních* stanic (bez sebe sama).
 5. **Metriky** (`metriky.csv`): bias, MAE, RMSE, Pearson, Spearman, R², Linův koeficient shody (CCC), Demingova regrese, Blandova–Altmanova odchylka a meze shody, šum z 10s dat, drift (Theilův–Senův trend rozdílu za den). U biasu a regrese jsou 95% intervaly spolehlivosti z blokového bootstrapu (bloky 1 h, resp. 6 h), protože sousední hodnoty časové řady nejsou nezávislé.
-6. **Pořadí** (`poradi_stanic.csv`): součet pořadí v kritériích šum, korelace, |drift| a podíl platných vzorků; při shodě rozhoduje CCC. Souhrn upozorní na těsné výsledky.
+6. **Pořadí** (`poradi_stanic.csv`): součet pořadí v kritériích šum přepočtený na měřítko reference (šum ÷ Demingova směrnice), korelace, |drift reziduí| po odečtení lineárního vztahu a podíl platných vzorků; při shodě rozhoduje CCC. Souhrn upozorní na prakticky shodné stanice (šum do 5 %, korelace do 0,005, úplnost do 0,5 p. b., rozdíl driftu za období pod 2 % úrovně).
 7. **Grafy** (SVG a PNG, české popisky): časové řady, bodové grafy proti mediánu ostatních s Demingovou přímkou, Blandovy–Altmanovy grafy a rozdíl proti ostatním v čase.
 
 ## Proč pořadí nestojí na biasu

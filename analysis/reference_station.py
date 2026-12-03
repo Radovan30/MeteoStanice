@@ -66,9 +66,9 @@ OK_STATUSES = {"None", "", "OK"}
 # stanici, ktera lezi uprostred (i kdyz je hlucna). Systematickou odchylku (bias, zesileni) lze navic pozdeji
 # korigovat, sum a drift ne. Poradi proto stoji na PRESNOSTI a STABILITE; bias a CCC se jen vykazuji.
 CRITERIA: list[tuple[str, bool, str]] = [
-    ("noise_sd", False, "šum z 10s dat"),
+    ("noise_ref_scale", False, "šum z 10s dat přepočtený na měřítko reference (÷ směrnice)"),
     ("pearson_r", True, "korelace s ostatními (nezávisí na zesílení ani posunu)"),
-    ("abs_drift_per_day", False, "|drift| rozdílu proti ostatním za den"),
+    ("abs_drift_per_day", False, "|drift| reziduí po odečtení lineárního vztahu, za den"),
     ("completeness", True, "podíl platných vzorků"),
 ]
 
@@ -88,7 +88,7 @@ STATION_STYLES = [
 
 def load_samples(paths: list[Path], date_from: str | None, date_to: str | None) -> pd.DataFrame:
     frames = [pd.read_csv(path, dtype={"StationCode": str, "Sps30Status": str, "Sht40Status": str,
-                                       "Bmp280Status": str, "Status": str}, keep_default_na=False,
+                                       "Bmp280Status": str, "Status": str, "ExcludedReason": str}, keep_default_na=False,
                           na_values={c: [""] for c in QUANTITIES}) for path in paths]
     df = pd.concat(frames, ignore_index=True)
     df["MeasuredAtUtc"] = pd.to_datetime(df["MeasuredAtUtc"], utc=True, format="ISO8601")
@@ -126,6 +126,7 @@ def integrity_report(df: pd.DataFrame) -> pd.DataFrame:
             "mezer_nad_1min": len(long_gaps),
             "nejdelsi_mezera_min": round(long_gaps.max() / 60, 1) if len(long_gaps) else 0.0,
             "prijato_vicekrat": int((pd.to_numeric(group.get("ReceiveCount", 1), errors="coerce") > 1).sum()),
+            "vylouceno_technicky_stav": int(group["ExcludedReason"].ne("").sum()) if "ExcludedReason" in group else 0,
         }
         for status_column in ("Sps30Status", "Sht40Status", "Bmp280Status"):
             if status_column in group:
@@ -140,7 +141,8 @@ def valid_series(df: pd.DataFrame, quantity: str) -> pd.DataFrame:
     """Tabulka cas (10s mrizka) x stanice, jen platne vzorky dane veliciny."""
     status_column = QUANTITIES[quantity][2]
     ok = df[status_column].isin(OK_STATUSES) if status_column in df else True
-    valid = df[ok & df[quantity].notna()].copy()
+    included = df["ExcludedReason"].eq("") if "ExcludedReason" in df else True
+    valid = df[ok & included & df[quantity].notna()].copy()
     valid["t"] = valid["MeasuredAtUtc"].dt.floor(f"{SAMPLE_SECONDS}s")
     return valid.pivot_table(index="t", columns="StationCode", values=quantity, aggfunc="mean").sort_index()
 
@@ -219,10 +221,15 @@ def robust_noise(wide10: pd.DataFrame) -> pd.Series:
     return pd.Series(result)
 
 
-def drift_per_day(c: "Comparison") -> dict[str, float]:
-    """Theilův–Senův odhad trendu rozdilu stanice proti referenci (jednotka veliciny za den),
-    z hodinovych medianu rozdilu - robustni vuci epizodam a odlehlym hodnotam."""
-    diff = pd.Series(c.y - c.x, index=c.times).resample("1h").median().dropna()
+def drift_per_day(c: "Comparison", intercept: float, slope: float) -> dict[str, float]:
+    """Theiluv-Senuv odhad trendu REZIDUI stanice po odecteni stale linearni zavislosti na referenci
+    (y - (a + b*x)), jednotka veliciny za den, z hodinovych medianu.
+    Rezidua se pouzivaji misto prosteho rozdilu y - x: pri ruznem zesileni stanic a koncentraci,
+    ktera se v case meni, by prosty rozdil ukazoval "drift" i u stabilni stanice."""
+    if not np.isfinite(slope):
+        return {"drift_per_day": float("nan"), "abs_drift_per_day": float("nan")}
+    residual = c.y - (intercept + slope * c.x)
+    diff = pd.Series(residual, index=c.times).resample("1h").median().dropna()
     if len(diff) < 24:
         return {"drift_per_day": float("nan"), "abs_drift_per_day": float("nan")}
     days = (diff.index - diff.index[0]).total_seconds().to_numpy() / 86400
@@ -255,6 +262,8 @@ def metrics_for(comparisons: list[Comparison], noise: pd.Series, completeness: p
     for c in comparisons:
         n = len(c.x)
         row: dict[str, object] = {"stanice": c.station, "n": n}
+        if n:
+            row["obdobi_dni"] = (c.times.max() - c.times.min()).total_seconds() / 86400
         if n < 10:
             rows.append(row)
             continue
@@ -282,7 +291,10 @@ def metrics_for(comparisons: list[Comparison], noise: pd.Series, completeness: p
             "noise_sd": float(noise.get(c.station, np.nan)),
             "completeness": float(completeness.get(c.station, np.nan)),
         })
-        row.update(drift_per_day(c))
+        row.update(drift_per_day(c, intercept, slope))
+        # Sum prepocteny na meritko reference (deleno zesilenim): stanice s nizsim zesilenim
+        # by jinak mela nizsi absolutni sum jen proto, ze meri nizsi hodnoty.
+        row["noise_ref_scale"] = row["noise_sd"] / slope if np.isfinite(slope) and slope > 0 else float("nan")
         ci = block_bootstrap(c.times, c.x, c.y, block, repeats, rng)
         for key, (low, high) in ci.items():
             row[f"{key}_ci95_dolni"] = low
@@ -521,13 +533,23 @@ def close_call_notes(main_metrics: pd.DataFrame, tolerance: float = 0.05) -> lis
             va, vb = float(a[column]), float(b[column])
             if column == "pearson_r":
                 differs = abs(va - vb) > 0.005  # korelace blizko 1: absolutni rozdil
+            elif column == "completeness":
+                differs = abs(va - vb) > 0.005  # do 0,5 procentniho bodu
+            elif column == "abs_drift_per_day":
+                # Prakticky vyznam: rozdil driftu za cele obdobi mensi nez 2 % medianu reference.
+                # (Interval spolehlivosti Theilova-Senova odhadu z hodinovych hodnot je kvuli autokorelaci
+                # prilis uzky, proto se nepouziva jako test.)
+                days = float(a.get("obdobi_dni", np.nan))
+                level = float(a.get("median_reference", np.nan))
+                differs = abs(va - vb) * days > 0.02 * level
             else:
                 differs = abs(va - vb) / max(abs(va), abs(vb), 1e-9) > tolerance
             if differs:
                 close = False
         if close:
-            notes.append(f"- Krok {step}: {first} a {second} se ve všech kritériích liší o méně než "
-                         f"{tolerance:.0%}; jejich pořadí je v mezích nejistoty.")
+            notes.append(f"- Krok {step}: {first} a {second} jsou ve všech kritériích prakticky shodné "
+                         f"(šum do {tolerance:.0%}, korelace do 0,005, úplnost do 0,5 p. b., rozdíl driftu za období pod 2 % úrovně); "
+                         f"jejich pořadí je v mezích nejistoty.")
     return (["", "**Těsné výsledky:**", ""] + notes + [""]) if notes else []
 
 
@@ -578,7 +600,7 @@ def write_summary(out: Path, args, df: pd.DataFrame, integrity: pd.DataFrame, me
                          ", ".join(f"{k}: {v}" for k, v in winners.items()) + ". Výsledek není robustní.")
     main_metrics = metrics[metrics["velicina"] == args.main]
     columns = [c for c in ["krok", "stanice", "n", "bias", "bias_rel_pct", "mae", "rmse", "pearson_r", "ccc",
-                           "deming_smernice", "deming_posun", "ba_dolni_mez", "ba_horni_mez", "noise_sd", "drift_per_day",
+                           "deming_smernice", "deming_posun", "ba_dolni_mez", "ba_horni_mez", "noise_sd", "noise_ref_scale", "drift_per_day",
                            "completeness"] if c in main_metrics]
     lines += ["", "Bez referenčního přístroje nelze určit, která stanice má správnou úroveň (bias, zesílení): "
               "medián ostatních zvýhodňuje stanici ležící uprostřed. Systematickou odchylku lze korigovat, šum a drift ne, "
