@@ -1,0 +1,11 @@
+**
+!MeteoStanice.Web/
+!MeteoStanice.Web/**
+!MeteoStanice.Contracts/
+!MeteoStanice.Contracts/**
+**/bin
+**/obj
+**/*.user
+**/appsettings.Local.json
+**/appsettings.Development.json
+**/Properties/launchSettings.json

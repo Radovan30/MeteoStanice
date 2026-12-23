@@ -1107,6 +1107,7 @@ Soubor `docker-compose.yml` definuje:
 
 - PostgreSQL 17,
 - ASP.NET API,
+- web Blazor Server připojený k API na `http://api:8080/`,
 - trvalý Docker volume databáze,
 - healthcheck PostgreSQL,
 - závislost startu API na zdravé databázi.
@@ -1117,6 +1118,7 @@ Výchozí lokální mapování:
 |---|---:|---:|
 | PostgreSQL | 5432 | 5432 |
 | API | 8080 | 5080 |
+| Web | 8080 | 5081 |
 
 Výchozí hesla a klíče v compose souboru (`meteo`, `meteo-local-key`, `meteo-admin-key`) jsou pouze vývojová a pro produkční NAS musí být nahrazena bezpečnými hodnotami.
 
@@ -1144,6 +1146,8 @@ AdminApi__ApiKey=<KLIC_ADMINISTRATORA>
 ```
 
 API poslouchá uvnitř kontejneru na portu 8080. ESP32 používá host port namapovaný v Synology Container Manageru, nikoliv interní port databáze.
+
+Web lze spustit jako [samostatný kontejner](../MeteoStanice.Web/README.md#docker). Proměnná `Web__ApiBaseUrl` určuje adresu API dostupnou z webového kontejneru. Web nepotřebuje přihlašovací údaje k PostgreSQL.
 
 Stanice se nikdy nepřipojuje přímo k PostgreSQL. Komunikuje pouze s API.
 

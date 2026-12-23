@@ -36,5 +36,19 @@ services:
     ports:
       - "5080:8080"
 
+  web:
+    image: meteostanice-web:latest
+    build:
+      context: .
+      dockerfile: MeteoStanice.Web/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      - api
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      Web__ApiBaseUrl: "${METEO_WEB_API_URL:-http://api:8080/}"
+    ports:
+      - "${METEO_WEB_PORT:-5081}:8080"
+
 volumes:
   meteostanice-postgres-data:

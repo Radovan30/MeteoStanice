@@ -31,10 +31,33 @@ Z kořene repozitáře spusťte `dotnet test MeteoStanice.Analysis.Tests`. Zákl
 ## Spuštění
 
 1. Spusťte `MeteoStanice.Api` (výchozí adresa `http://localhost:5181/`, v Dockeru `http://<server>:5080/`).
-2. V `appsettings.json` (nebo v neverzovaném `appsettings.Local.json` či proměnné `Web__ApiBaseUrl`) nastavte `Web:ApiBaseUrl`.
+2. Adresu API nastavte v `appsettings.json` pod `Web:ApiBaseUrl` nebo v proměnné prostředí `Web__ApiBaseUrl`.
 3. Spusťte `MeteoStanice.Web` (profil `http`, adresa `http://localhost:5231`).
 
 Vyhodnocení období potřebuje v API projekt `MeteoStanice.Analysis` a endpoint `GET /api/analysis`. Graf vyhodnocení u období nad 48 h používá endpoint `GET /api/measurements/{stationGuid}?from&to` (10min agregáty), který je v API nově doplněný.
+
+## Docker
+
+Příkazy spouštějte z kořene repozitáře. Při sestavení web potřebuje také projekt `MeteoStanice.Contracts`.
+
+### Samostatný web pro existující API
+
+```sh
+docker build -f MeteoStanice.Web/Dockerfile -t meteostanice-web:latest .
+docker run -d --name meteostanice-web --restart unless-stopped -p 5081:8080 -e Web__ApiBaseUrl=http://192.168.0.102:32778/ meteostanice-web:latest
+```
+
+V příkladu je adresa NAS z konfigurace stanic. Nastavte ji podle adresy API dostupné z kontejneru, bez části `/api` na konci. `localhost` uvnitř kontejneru označuje samotný web. Pokud jsou oba kontejnery ve stejné uživatelské síti Dockeru, lze použít například `http://meteostanice-api:8080/`. Stejnou adresu web používá pro REST i SignalR.
+
+Pro přenos na NAS vytvořte složku `artifacts` a spusťte `docker save -o artifacts/meteostanice-web.tar meteostanice-web:latest`. V Synology Container Manageru importujte obraz ze souboru, nastavte mapování TCP portu 5081 na 8080 a proměnnou `Web__ApiBaseUrl`. Web otevřete na `http://<adresa-NAS>:5081/`. Při použití reverzní proxy povolte WebSockety pro Blazor Server.
+
+### Celá sestava pro místní vývoj
+
+```sh
+docker compose up -d --build
+```
+
+Compose spustí web na [http://localhost:5081](http://localhost:5081), API na [http://localhost:5080](http://localhost:5080) a vlastní PostgreSQL. Web se v síti Compose připojí k `http://api:8080/`. Hostitelský port webu lze změnit proměnnou `METEO_WEB_PORT` a adresu API proměnnou `METEO_WEB_API_URL`. Pro spuštění pouze webu s již dostupným API nastavte `METEO_WEB_API_URL` a použijte `docker compose up -d --build --no-deps web`.
 
 ## Jak se data obnovují
 

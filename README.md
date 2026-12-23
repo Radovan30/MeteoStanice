@@ -14,15 +14,15 @@ Podrobný technický popis (architektura, protokol, databáze, kontrola kvality,
 | `MeteoStanice.Contracts/` | Přenosové objekty a sdílené číselníky stavů (firmware ↔ API ↔ Monitor) |
 | `MeteoStanice.Quality/` | Pravidlová kontrola kvality desetiminutových agregátů |
 | `MeteoStanice.Monitor/` | WPF aplikace pro sledování stanic, alarmy a grafy průběhu 1–24 h ([README](MeteoStanice.Monitor/README.md)) |
-| `MeteoStanice.Web/` | Připravená kostra webového dashboardu (zatím bez funkcí) |
+| `MeteoStanice.Web/` | Blazor Server pro monitoring, grafy a vyhodnocení období ([spuštění v Dockeru](MeteoStanice.Web/README.md#docker)) |
 | `MeteoStanice.Backend.sln` | Solution pro API, knihovny, Monitor a Web |
-| `docker-compose.yml` | Lokální PostgreSQL 17 + API |
+| `docker-compose.yml` | Lokální PostgreSQL 17, API a web |
 | `docs/` | Dokumentace systému |
 | `analysis/` | Analytická část v Pythonu: porovnání stanic a výběr referenční stanice ([README](analysis/README.md)) |
 
 ## Rychlé spuštění backendu
 
-1. Docker: `docker compose up -d --build` spustí PostgreSQL (port 5432) a API (`http://localhost:5080`, Swagger na `/swagger`). Hesla a klíče v compose souboru jsou jen vývojová.
+1. Příkaz `docker compose up -d --build` spustí PostgreSQL (port 5432), API (`http://localhost:5080`, Swagger na `/swagger`) a [web](http://localhost:5081). Hesla a klíče v souboru Compose jsou jen vývojová.
 2. Bez Dockeru: vytvořte databázi `meteostanice` a soubor `MeteoStanice.Api/appsettings.Local.json` (není ve verzování):
 
    ```json

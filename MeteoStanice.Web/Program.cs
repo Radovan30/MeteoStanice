@@ -39,9 +39,9 @@ if (!app.Environment.IsDevelopment())
 }
 
 // Ukazka bezi v lokalni siti po HTTP, presmerovani na HTTPS ani HSTS se nepouziva.
-app.UseStaticFiles();
 app.UseAntiforgery();
 
+app.MapStaticAssets();
 app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();
 
