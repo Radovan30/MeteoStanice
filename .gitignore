@@ -370,3 +370,10 @@ tmp_pdf_pages_contact/
 # Lokalni tajne hodnoty (connection stringy s heslem) - neverzovat
 appsettings.Local.json
 **/appsettings.Local.json
+
+# Vystupy a kopie souboru z chatu s Claude (neverzovat)
+Claude outputs/
+analysis/model_d6/
+
+# Stare vykresy ER diagramu (nahrazeny docs/diagramy v Mermaid)
+docs/schema/

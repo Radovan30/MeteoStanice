@@ -1,5 +1,5 @@
-﻿<!DOCTYPE html>
-<html lang="en">
+<!DOCTYPE html>
+<html lang="cs">
 
 <head>
     <meta charset="utf-8" />
@@ -7,14 +7,24 @@
     <base href="/" />
     <link rel="stylesheet" href="bootstrap/bootstrap.min.css" />
     <link rel="stylesheet" href="app.css" />
+    <link rel="stylesheet" href="css/meteo.css" />
     <link rel="stylesheet" href="MeteoStanice.Web.styles.css" />
     <link rel="icon" type="image/png" href="favicon.png" />
-    <HeadOutlet />
+    <HeadOutlet @rendermode="PageRenderMode" />
 </head>
 
 <body>
-    <Routes />
+    <Routes @rendermode="PageRenderMode" />
+    @* Chart.js a pluginy jsou ulozene lokalne (wwwroot/lib/chartjs), web nezavisi na CDN. *@
+    <script src="lib/chartjs/chart.umd.min.js"></script>
+    <script src="lib/chartjs/chartjs-adapter-date-fns.bundle.min.js"></script>
+    <script src="lib/chartjs/chartjs-plugin-annotation.min.js"></script>
     <script src="_framework/blazor.web.js"></script>
 </body>
 
 </html>
+
+@code {
+    // Bez predrenderovani: stranky nacitaji data z API jen jednou, az po pripojeni prohlizece.
+    private static readonly IComponentRenderMode PageRenderMode = new InteractiveServerRenderMode(prerender: false);
+}

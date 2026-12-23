@@ -1,0 +1,60 @@
+@* Kulaty ukazatel (oblouk 270°) jako v Monitoru. Cisla v SVG se pisou invariantne (tecka). *@
+
+<div class="gauge" title="@Tooltip">
+    <svg viewBox="0 0 120 120" width="@Size" height="@Size" role="img" aria-label="@($"{Label}: {ValueText} {Unit}")">
+        <path d="@Arc(1.0)" stroke="@Measures.Lighten(Color, 0.78)" stroke-width="11" fill="none" stroke-linecap="round" />
+        @if (Fraction > 0.002)
+        {
+            <path d="@Arc(Fraction)" stroke="@Color" stroke-width="11" fill="none" stroke-linecap="round" />
+        }
+        <text x="60" y="63" text-anchor="middle" class="gauge-value">@ValueText</text>
+        <text x="60" y="82" text-anchor="middle" class="gauge-unit">@Unit</text>
+    </svg>
+    <div class="gauge-label" style="color:@Color">@Label</div>
+    @if (!string.IsNullOrEmpty(BadgeText))
+    {
+        <div class="gauge-badge" style="background:@BadgeColor">@BadgeText</div>
+    }
+    @if (!string.IsNullOrEmpty(Note))
+    {
+        <div class="gauge-note">@Note</div>
+    }
+</div>
+
+@code {
+    [Parameter] public double? Value { get; set; }
+    [Parameter] public double Minimum { get; set; }
+    [Parameter] public double Maximum { get; set; } = 100;
+    [Parameter] public int Decimals { get; set; } = 1;
+    [Parameter] public string Label { get; set; } = string.Empty;
+    [Parameter] public string Unit { get; set; } = string.Empty;
+    [Parameter] public string Color { get; set; } = "#3949AB";
+    [Parameter] public string? BadgeText { get; set; }
+    [Parameter] public string BadgeColor { get; set; } = "#2E7D32";
+    [Parameter] public string? Note { get; set; }
+    [Parameter] public string? Tooltip { get; set; }
+    [Parameter] public int Size { get; set; } = 96;
+
+    private string ValueText => Measures.Format(Value, Decimals);
+
+    private double Fraction => Value is { } v && Maximum > Minimum
+        ? Math.Clamp((v - Minimum) / (Maximum - Minimum), 0, 1)
+        : 0;
+
+    private static string Arc(double fraction)
+    {
+        const double radius = 48;
+        const double startDeg = 135;
+        double sweep = 270 * Math.Clamp(fraction, 0, 1);
+        (double x1, double y1) = Point(startDeg, radius);
+        (double x2, double y2) = Point(startDeg + sweep, radius);
+        int largeArc = sweep > 180 ? 1 : 0;
+        return $"M {Measures.Inv(x1)} {Measures.Inv(y1)} A {Measures.Inv(radius)} {Measures.Inv(radius)} 0 {largeArc} 1 {Measures.Inv(x2)} {Measures.Inv(y2)}";
+    }
+
+    private static (double X, double Y) Point(double degrees, double radius)
+    {
+        double rad = degrees * Math.PI / 180.0;
+        return (60 + radius * Math.Cos(rad), 60 + radius * Math.Sin(rad));
+    }
+}

@@ -54,7 +54,7 @@ public sealed class AnnotationsController(MeteoDbContext dbContext) : Controller
             $"attachment; filename=meteostanice-annotations-{DateTime.UtcNow:yyyyMMdd-HHmmss}.csv";
 
         await using StreamWriter writer = new(Response.Body, new UTF8Encoding(false), 16 * 1024, leaveOpen: true);
-        await writer.WriteLineAsync("Id,StationCode,StartsAtUtc,EndsAtUtc,Category,IsAnomaly,AffectedChannels,Title,Description,Author");
+        await writer.WriteLineAsync("Id,StationCode,StartsAtUtc,EndsAtUtc,Category,IsAnomaly,AffectedChannels,Title,Description,Author".AsMemory(), ct);
         foreach (StationAnnotation item in items)
         {
             await writer.WriteLineAsync(string.Join(",",
@@ -67,7 +67,7 @@ public sealed class AnnotationsController(MeteoDbContext dbContext) : Controller
                 Csv(item.AffectedChannels),
                 Csv(item.Title),
                 Csv(item.Description),
-                Csv(item.Author)));
+                Csv(item.Author)).AsMemory(), ct);
         }
 
         await writer.FlushAsync(ct);

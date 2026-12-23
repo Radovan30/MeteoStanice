@@ -1,12 +1,227 @@
-﻿@page "/"
+@page "/"
+@implements IDisposable
+@inject LiveUpdates Live
+@inject IOptions<WebOptions> SettingsOptions
+@inject TimeDisplay Times
 
-<PageTitle>MeteoStanice</PageTitle>
+<PageTitle>Monitoring – Meteo stanice</PageTitle>
 
-<h1>MeteoStanice</h1>
+<div class="page-head">
+    <h1>Monitoring stanic</h1>
+    <div class="live-info">
+        @if (Live.LastSuccessfulPoll is { } poll)
+        {
+            <span>Načteno @Times.Time(poll)</span>
+        }
+        <span class="@(Live.HubConnected ? "text-success" : "text-muted")">
+            @(Live.HubConnected ? "● živé spojení (10min průměry)" : "○ bez živého spojení, průměry se obnovují každých 5 min")
+        </span>
+    </div>
+</div>
 
-<p>
-    Připravená kostra webového dashboardu. Data poskytuje <code>MeteoStanice.Api</code>
-    (REST endpointy <code>/api/samples</code>, <code>/api/measurements</code>, <code>/api/stations</code>
-    a SignalR hub <code>/hubs/meteo</code>). Funkční dashboard zatím není implementován,
-    aktuální stav stanic zobrazuje desktopová aplikace <code>MeteoStanice.Monitor</code>.
-</p>
+@if (Live.LastError is { } error)
+{
+    <div class="alert alert-warning">@error Adresa API je v appsettings.json (Web:ApiBaseUrl).</div>
+}
+
+@if (stations.Count == 0)
+{
+    <p class="text-muted">Načítám stanice…</p>
+}
+else
+{
+    <StationToggles Stations="stations" Selected="selected" SelectionChanged="StateHasChanged" StatusFor="StatusFor" />
+
+    @if (selected.Count == 0)
+    {
+        <p class="empty-selection">Vyberte stanici nebo klikněte na „Vše“.</p>
+    }
+    <div class="station-grid">
+        @foreach (StationSnapshot snapshot in snapshots.Where(item => selected.Contains(item.Station.StationCode)))
+        {
+            StationEvaluation evaluation = evaluations[snapshot.Station.StationGuid];
+            string displayName = StationToggles.DisplayName(snapshot.Station);
+            string color = Settings.StationColor(snapshot.Index);
+            bool liveFresh = snapshot.Live is { } liveSample && (now - liveSample.MeasuredAt).TotalSeconds <= Settings.LiveMaxAgeSeconds;
+
+            <section @key="snapshot.Station.StationGuid" class="station-card" style="--station-color:@color">
+                <header class="station-head">
+                    <div>
+                        <div class="station-name">@displayName</div>
+                        <div class="station-sub">
+                            @if (displayName != snapshot.Station.StationCode)
+                            {
+                                <span>@snapshot.Station.StationCode</span>
+                            }
+                            @if (!string.IsNullOrWhiteSpace(snapshot.Station.LocationText))
+                            {
+                                <span>@snapshot.Station.LocationText</span>
+                            }
+                            @if (!string.IsNullOrWhiteSpace(snapshot.Station.FirmwareVersion))
+                            {
+                                <span>FW @snapshot.Station.FirmwareVersion</span>
+                            }
+                        </div>
+                    </div>
+                    <div class="station-actions">
+                        <a class="chart-link" href="@($"prubeh?stanice={Uri.EscapeDataString(snapshot.Station.StationCode)}")" title="Průběh měření této stanice" aria-label="@($"Průběh měření – {displayName}")">
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M3 3v18h18M6 15l5-6 4 3 6-7" />
+                            </svg>
+                        </a>
+                        <span class="health-badge @evaluation.CssClass">@evaluation.Label</span>
+                    </div>
+                </header>
+
+                <div class="gauge-row pollutants">
+                    @foreach (PollutantOption pollutant in Settings.PollutantsOrDefault())
+                    {
+                        double? value = PmValue(snapshot, pollutant.Code, liveFresh);
+                        double? levelValue = snapshot.Aggregate is { } levelAggregate && AggregateFresh(levelAggregate)
+                            ? Measures.AggregatePm(levelAggregate, pollutant.Code)
+                            : value;
+                        var (text, badgeColor) = Level(levelValue, pollutant);
+                        <RingGauge Value="value" Maximum="pollutant.Maximum" Decimals="1" Label="@pollutant.Label" Unit="@pollutant.Unit"
+                                   Color="@pollutant.Color" BadgeText="@text" BadgeColor="@badgeColor"
+                                   Tooltip="@($"Orientační prahy: zvýšená od {pollutant.WarningThreshold}, vysoká od {pollutant.AlarmThreshold} {pollutant.Unit}")" />
+                    }
+                </div>
+
+                <div class="gauge-row">
+                    @{
+                        double? temperature = EnvValue(snapshot, "temperature", liveFresh);
+                        double? humidity = EnvValue(snapshot, "humidity", liveFresh);
+                        double? pressure = EnvValue(snapshot, "pressure", liveFresh);
+                    }
+                    <RingGauge Value="temperature" Minimum="-20" Maximum="50" Decimals="1" Label="Teplota" Unit="°C" Color="#D32F2F" />
+                    <RingGauge Value="humidity" Minimum="0" Maximum="100" Decimals="0" Label="Vlhkost" Unit="%" Color="#1E88E5"
+                               Note="@(humidity > Settings.HumidityWarningHigh ? "vysoká vlhkost – PM mohou být nadhodnocené" : null)" />
+                    <RingGauge Value="pressure" Minimum="960" Maximum="1050" Decimals="0" Label="Tlak (moře)" Unit="hPa" Color="#2E7D32" />
+                </div>
+
+                @if (evaluation.Issues.Count > 0)
+                {
+                    <ul class="issue-list">
+                        @foreach (StationIssue issue in evaluation.Issues)
+                        {
+                            <li class="issue-@issue.Severity.ToString().ToLowerInvariant()">@issue.Text</li>
+                        }
+                    </ul>
+                }
+
+                <footer class="station-foot">
+                    @if (snapshot.Live is { } sample)
+                    {
+                        <span>10s vzorek @Times.Time(sample.MeasuredAt) (před @TimeDisplay.Age(now - sample.MeasuredAt))@(liveFresh ? "" : " – starý, zobrazuje se 10min průměr")</span>
+                        <span>Napájení: @(sample.PowerSource == "BAT" ? "baterie" : "síť")@(sample.BatteryVoltage is { } v ? $", {Measures.Format(v, 2)} V" : "")</span>
+                    }
+                    @if (snapshot.Aggregate is { } aggregate)
+                    {
+                        <span>10min průměr do @Times.Time(aggregate.MeasuredAt) (@aggregate.ReceivedSampleCount/@aggregate.ExpectedSampleCount vzorků)</span>
+                    }
+                </footer>
+            </section>
+        }
+    </div>
+
+    <details class="reading-guide">
+        <summary>Jak číst hodnoty</summary>
+        <p class="mb-0 mt-2">
+        Ukazatele zobrazují poslední 10s vzorek, pokud je čerstvý (do @Settings.LiveMaxAgeSeconds s) a senzor hlásí platné čtení, jinak hodnotu z posledního 10min průměru.
+        PM jsou včetně korekce SPS30 dané stanice, tlak je přepočtený na hladinu moře (@Settings.PressureAltitudeMeters m n. m.).
+        Úroveň PM podle orientačních prahů se hodnotí z 10min průměru, takže krátká špička ji nezmění. Stav stanice je zjednodušená verze hodnocení z aplikace Monitor.
+        </p>
+    </details>
+}
+
+@code {
+    private readonly HashSet<string> selected = [];
+    private List<StationDto> stations = [];
+    private List<StationSnapshot> snapshots = [];
+    private Dictionary<Guid, StationEvaluation> evaluations = [];
+    private DateTimeOffset now = DateTimeOffset.UtcNow;
+    private Timer? clock;
+
+    private WebOptions Settings => SettingsOptions.Value;
+
+    protected override void OnInitialized()
+    {
+        Refresh();
+        Live.Changed += OnLiveChanged;
+        // Stari vzorku ("pred 8 s") se prepocita i bez novych dat.
+        clock = new Timer(_ => OnLiveChanged(), null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
+    }
+
+    private void OnLiveChanged() => _ = InvokeAsync(() =>
+    {
+        Refresh();
+        StateHasChanged();
+    });
+
+    private void Refresh()
+    {
+        now = DateTimeOffset.UtcNow;
+        List<StationDto> active = Live.Stations.Where(item => item.IsActive).ToList();
+        if (stations.Count == 0 && active.Count > 0)
+        {
+            foreach (StationDto station in active)
+            {
+                selected.Add(station.StationCode);
+            }
+        }
+
+        stations = active;
+        snapshots = Live.Snapshots.ToList();
+        evaluations = snapshots.ToDictionary(
+            item => item.Station.StationGuid,
+            item => StationHealthEvaluator.Evaluate(item, Settings, now));
+    }
+
+    private StationEvaluation? StatusFor(StationDto station) => evaluations.GetValueOrDefault(station.StationGuid);
+
+    private double? PmValue(StationSnapshot snapshot, string code, bool liveFresh)
+    {
+        if (liveFresh && snapshot.Live is { } sample && Measures.SamplePm(sample, code, snapshot.Station.Sps30CorrectionPercent) is { } live)
+        {
+            return live;
+        }
+
+        return snapshot.Aggregate is { } aggregate && AggregateFresh(aggregate) ? Measures.AggregatePm(aggregate, code) : null;
+    }
+
+    private double? EnvValue(StationSnapshot snapshot, string code, bool liveFresh)
+    {
+        if (liveFresh && snapshot.Live is { } sample && SeriesBuilder.SampleValue(sample, code, 0, Settings.PressureAltitudeMeters) is { } live)
+        {
+            return live;
+        }
+
+        return snapshot.Aggregate is { } aggregate && AggregateFresh(aggregate)
+            ? SeriesBuilder.AggregateValue(aggregate, code, Settings.PressureAltitudeMeters)
+            : null;
+    }
+
+    private bool AggregateFresh(MeasurementDto aggregate) => (now - aggregate.MeasuredAt).TotalMinutes <= Settings.AggregateOfflineMinutes;
+
+    /// <summary>Uroven PM pro stitek: hodnoti se z 10min prumeru (jako v Monitoru), pri jeho absenci ze zobrazene hodnoty.</summary>
+    private static (string Text, string Color) Level(double? levelValue, PollutantOption pollutant)
+    {
+        if (levelValue is not { } value)
+        {
+            return ("bez dat", "#9E9E9E");
+        }
+
+        if (value >= pollutant.AlarmThreshold)
+        {
+            return ("vysoká", "#C62828");
+        }
+
+        return value >= pollutant.WarningThreshold ? ("zvýšená", "#E09A00") : ("nízká", "#2E7D32");
+    }
+
+    public void Dispose()
+    {
+        Live.Changed -= OnLiveChanged;
+        clock?.Dispose();
+    }
+}

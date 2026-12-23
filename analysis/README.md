@@ -1,11 +1,28 @@
 # Analytická část
 
+## Společný experiment D1–D7
+
+Ze složky analysis po instalaci requirements.txt spusť oba příkazy nad stejným exportem:
+
+```powershell
+python anomaly_detection.py "C:\cesta\data_20.12.2026" vysledky_20261220 --from 2026-11-18T19:40:00
+python anomaly_detection.py "C:\cesta\data_20.12.2026" vysledky_20261220 --from 2026-11-18T19:40:00 --simulate --seed 20261220
+python test_hodnoceni.py
+```
+
+Simulace pro tři stanice se uloží do podadresáře SIMULACE_20261220, včetně komprimovaného CSV a referenčních intervalů.
+Pro porovnání používej Tabulky/test_*.csv, nikoli souhrn za celý záznam včetně tréninku.
+Viz [metodika, definice skóre a omezení](docs/metody/hodnoceni.md).
+
 | Skript | Účel |
 |---|---|
 | `prepare_db_export.py` | převod exportu tabulek z databáze (CSV bez hlavičky) na čitelný soubor se záhlavím; označí vzorky z doby podpětí |
 | `quality_stats.py` | kontrola kvality (úplnost, mezery, události, zpoždění) a popisná statistika, denní chod, korelace, volba okna |
 | `reference_station.py` | porovnání stanic při kolokaci a výběr referenční stanice |
-| `anomaly_detection.py` | detekce anomálií (rozsah, Hampel, porovnání stanic, zamrzlá hodnota, CUSUM, Isolation Forest, výpadky), epizody a vyhodnocení proti anotacím |
+| `anomaly_detection.py` | celý běh detekce anomálií: všechny metody D1–D7, epizody, vyhodnocení proti anotacím, grafy |
+| `detekce/` | jednotlivé metody detekce, každá ve vlastním modulu a spustitelná samostatně (`python -m detekce.d2_hampel …`); popis metod v [`docs/metody/`](docs/metody/README.md) |
+| `detekce/model_export.py`, `model_vyhodnoceni.py` | uložený model D6 (ONNX + joblib) pro použití v Pythonu nebo v backendu, jeho vyhodnocení a křivky ([popis](docs/metody/D6_model.md)) |
+| `semisyntetika.py` | semisyntetický experiment: poruchy vložené do kopie reálných dat, více seedů, recall podle typu poruchy ([popis](docs/metody/semisynteticka_data.md)) |
 | `generate_demo_data.py` | simulovaná data pro test (nepatří do práce) |
 
 `quality_stats.py` a `anomaly_detection.py` čtou přímo složku s exporty tabulek (`SensorSamples*`, `Stations*`, `DeviceEvents*`, volitelně `StationAnnotations*`):
@@ -15,7 +32,7 @@ python quality_stats.py "C:\cesta\Databaze_csv" vysledky\Kvalita_a_statistika --
 python anomaly_detection.py "C:\cesta\Databaze_csv" vysledky\Detekce_anomalii --from 2026-11-18T19:40:00
 ```
 
-Parametry detektorů jsou na začátku `anomaly_detection.py` (`PARAMS`) a zapisují se do `vysledky.json`. Anotace `InducedAnomaly` a `SensorFault` ze `StationAnnotations` (export se záhlavím z `/api/annotations/export.csv`) slouží jako referenční anomálie pro precision, recall a zpoždění detekce.
+Parametry detektorů jsou ve slovníku `PARAMS` v `detekce/parametry.py` a zapisují se do `vysledky.json`. Princip, vzorce, parametry a omezení každé metody popisuje [`docs/metody/`](docs/metody/README.md). Pro pravidla rozdělení senzorových a provozních referencí, příkazy a výsledky viz [revize experimentu](docs/metody/revize_20261220.md).
 
 ## Porovnání stanic a výběr referenční stanice
 
@@ -38,7 +55,7 @@ pip install -r requirements.txt
 python prepare_db_export.py "C:\cesta\Databaze_csv" data\vzorky.csv
 ```
 
-Převod doplní kód stanice a sloupec `ExcludedReason`. Ten označí vzorky z doby, kdy stanice podle `DeviceEvents` běžela na baterii s nízkým napětím (`MainsPowerLost`/`BatteryLow` až `MainsPowerRestored`); podpětí SPS30 dává nesmyslné hodnoty. Označené vzorky se z porovnání vynechají, ale nemažou.
+Převod doplní kód stanice a sloupec `ExcludedReason`. Hodnota `undervoltage` označí vzorky, kdy napětí článku kleslo pod 3,2 V (souvislé úseky, mezery do 60 s sloučené, plus 60 s po obnovení napětí); při podpětí SPS30 dává nesmyslné hodnoty, přestože hlásí stav OK. Označené vzorky se z porovnání stanic a statistiky vynechají, ale nemažou; detekce anomálií s nimi pracuje, protože je má zachytit.
 
 **Nebo export z API** za období kolokace (UTC, `to` je bez posledního okamžiku):
 

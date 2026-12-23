@@ -4,6 +4,7 @@
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <UserSecretsId>b439e665-35c7-4845-8fb1-3083ecfc6686</UserSecretsId>
   </PropertyGroup>
 
   <ItemGroup>
@@ -15,6 +16,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\MeteoStanice.Analysis\MeteoStanice.Analysis.csproj" />
     <ProjectReference Include="..\MeteoStanice.Contracts\MeteoStanice.Contracts.csproj" />
     <ProjectReference Include="..\MeteoStanice.Data\MeteoStanice.Data.csproj" />
     <ProjectReference Include="..\MeteoStanice.Quality\MeteoStanice.Quality.csproj" />

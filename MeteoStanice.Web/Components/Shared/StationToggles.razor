@@ -1,0 +1,59 @@
+@* Vyber zobrazenych stanic: klik prepne stanici, tlacitko "Vše" zobrazi vsechny. Stav neni jen barvou: vybrana ma ✓. *@
+
+<div class="station-toggles" role="group" aria-label="Zobrazené stanice">
+    @foreach (StationDto station in Stations)
+    {
+        int index = Stations.IndexOf(station);
+        bool on = Selected.Contains(station.StationCode);
+        string color = Settings.StationColor(index);
+        <button type="button"
+                class="station-toggle @(on ? "on" : "off")"
+                style="--station-color:@color"
+                aria-pressed="@(on ? "true" : "false")"
+                @onclick="() => Toggle(station.StationCode)">
+            <span class="selection-mark" aria-hidden="true">✓</span>
+            @DisplayName(station)
+            @if (StatusFor is not null && StatusFor(station) is { } status)
+            {
+                <span class="toggle-status @status.CssClass" title="@status.Label"></span>
+            }
+        </button>
+    }
+    <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@Stations.All(s => Selected.Contains(s.StationCode))" @onclick="SelectAll">Vše</button>
+</div>
+
+@code {
+    [Inject] private IOptions<WebOptions> SettingsOptions { get; set; } = default!;
+
+    [Parameter, EditorRequired] public List<StationDto> Stations { get; set; } = [];
+    [Parameter, EditorRequired] public HashSet<string> Selected { get; set; } = [];
+    [Parameter] public EventCallback SelectionChanged { get; set; }
+    [Parameter] public Func<StationDto, StationEvaluation?>? StatusFor { get; set; }
+
+    private WebOptions Settings => SettingsOptions.Value;
+
+    public static string DisplayName(StationDto station)
+        => string.IsNullOrWhiteSpace(station.Name) || station.Name == station.StationCode
+            ? station.StationCode
+            : station.Name;
+
+    private async Task Toggle(string code)
+    {
+        if (!Selected.Remove(code))
+        {
+            Selected.Add(code);
+        }
+
+        await SelectionChanged.InvokeAsync();
+    }
+
+    private async Task SelectAll()
+    {
+        foreach (StationDto station in Stations)
+        {
+            Selected.Add(station.StationCode);
+        }
+
+        await SelectionChanged.InvokeAsync();
+    }
+}

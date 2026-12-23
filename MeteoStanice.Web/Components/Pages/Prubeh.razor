@@ -1,0 +1,263 @@
+@page "/prubeh"
+@implements IDisposable
+@inject LiveUpdates Live
+@inject MeteoApiClient Api
+@inject IOptions<WebOptions> SettingsOptions
+@inject TimeDisplay Times
+
+<PageTitle>Průběh měření – Meteo stanice</PageTitle>
+
+<div class="page-head">
+    <h1>Průběh měření</h1>
+    <div class="live-info">
+        @if (!loading && loadedAt is { } at)
+        {
+            <span>Načteno @Times.Time(at), průměr @WindowText</span>
+        }
+        @if (loading)
+        {
+            <span class="text-muted">načítám…</span>
+        }
+    </div>
+</div>
+
+@if (error is not null)
+{
+    <div class="alert alert-warning">@error</div>
+}
+
+@if (stations.Count == 0)
+{
+    <p class="text-muted">Načítám stanice…</p>
+}
+else
+{
+    <div class="toolbar">
+        <StationToggles Stations="stations" Selected="selected" SelectionChanged="ReloadAsync" />
+        <div class="btn-group btn-group-sm" role="group" aria-label="Období">
+            @foreach (int h in PeriodHours)
+            {
+                <button type="button" class="btn @(h == hours ? "btn-primary" : "btn-outline-primary")" aria-pressed="@(h == hours ? "true" : "false")" @onclick="() => SetHours(h)">@h h</button>
+            }
+        </div>
+        <label class="form-check form-check-inline ms-2 mb-0">
+            <input class="form-check-input" type="checkbox" @bind="showPeaks" @bind:after="RebuildCurrent" />
+            <span class="form-check-label">Označit vrcholy</span>
+        </label>
+    </div>
+
+    @if (selected.Count == 0)
+    {
+        <p class="empty-selection">Vyberte stanici pro zobrazení grafů.</p>
+    }
+    <div class="chart-grid" aria-busy="@(loading ? "true" : "false")">
+        @foreach (var chart in charts)
+        {
+            <TimeChart @key="chart.Quantity.Code" Spec="chart.Spec" Title="@($"{chart.Quantity.Label} [{chart.Quantity.Unit}]")" Height="200" />
+        }
+    </div>
+
+    <p class="text-muted small mt-2">
+        10s vzorky zprůměrované do oken (@WindowText), aby měla křivka nejvýše asi 360 bodů. Výpadek delší než trojnásobek okna (nejméně 1 min) křivku přeruší.
+        Hodnoty s neplatným čtením senzoru se vynechávají. PM jsou včetně korekce SPS30 stanice.
+        Vrchol je maximum zprůměrované křivky v zobrazeném období, ne nejvyšší jednotlivý 10s vzorek.
+        Najetím myší se zobrazí čas a hodnota.
+    </p>
+}
+
+@code {
+    private static readonly int[] PeriodHours = [1, 2, 8, 12, 24];
+
+    [SupplyParameterFromQuery(Name = "stanice")]
+    public string? StationQuery { get; set; }
+
+    private readonly HashSet<string> selected = [];
+    private Dictionary<string, List<SensorSampleDto>> samples = [];
+    private List<StationDto> stations = [];
+    private List<(Quantity Quantity, ChartSpec Spec)> charts = [];
+    private int hours = 1;
+    private bool showPeaks = true;
+    private bool loading;
+    private string? error;
+    private DateTimeOffset? loadedAt;
+    private CancellationTokenSource? loadCts;
+    private bool disposed;
+
+    private WebOptions Settings => SettingsOptions.Value;
+
+    private int WindowSeconds => SeriesBuilder.WindowSeconds(TimeSpan.FromHours(hours), 360);
+
+    private string WindowText => WindowSeconds < 60 ? $"{WindowSeconds} s" : $"{WindowSeconds / 60.0:0.#} min";
+
+    protected override Task OnInitializedAsync()
+    {
+        Live.Changed += OnLiveChanged;
+        return ReloadAsync();
+    }
+
+    private async Task EnsureStationsAsync(CancellationToken ct)
+    {
+        if (stations.Count > 0)
+        {
+            return;
+        }
+
+        var available = Live.Stations.Count > 0 ? Live.Stations : await Api.GetStationsAsync(ct);
+        ct.ThrowIfCancellationRequested();
+        stations = available.Where(item => item.IsActive).ToList();
+
+        IEnumerable<StationDto> initial = stations;
+        if (!string.IsNullOrWhiteSpace(StationQuery) && stations.Any(item => item.StationCode == StationQuery))
+        {
+            initial = stations.Where(item => item.StationCode == StationQuery);
+        }
+
+        foreach (StationDto station in initial)
+        {
+            selected.Add(station.StationCode);
+        }
+    }
+
+    private async Task SetHours(int value)
+    {
+        hours = value;
+        await ReloadAsync();
+    }
+
+    /// <summary>Automaticka obnova po novych datech, nejvyse jednou za delku okna (min. 30 s).</summary>
+    private void OnLiveChanged() => _ = InvokeAsync(async () =>
+    {
+        if (disposed || loading || (stations.Count > 0 && selected.Count == 0)
+            || (loadedAt is { } at && DateTimeOffset.UtcNow - at < TimeSpan.FromSeconds(Math.Max(30, WindowSeconds))))
+        {
+            return;
+        }
+
+        await ReloadAsync();
+    });
+
+    private async Task ReloadAsync()
+    {
+        if (disposed)
+        {
+            return;
+        }
+
+        loadCts?.Cancel();
+        using var request = new CancellationTokenSource();
+        loadCts = request;
+        CancellationToken ct = request.Token;
+        loading = true;
+        error = null;
+        StateHasChanged();
+
+        DateTimeOffset to = DateTimeOffset.UtcNow;
+        DateTimeOffset from = to.AddHours(-hours);
+        try
+        {
+            await EnsureStationsAsync(ct);
+            StationDto[] targets = stations.Where(item => selected.Contains(item.StationCode)).ToArray();
+            if (targets.Length == 0)
+            {
+                samples.Clear();
+                charts.Clear();
+                loadedAt = null;
+                return;
+            }
+
+            // Rozpracovanou sadu nezobrazujeme ani nemichame s predchozim obdobim.
+            Dictionary<string, List<SensorSampleDto>> next = [];
+            foreach (StationDto station in targets)
+            {
+                next[station.StationCode] = await Api.GetSamplesAsync(station.StationGuid, from, to, ct);
+                ct.ThrowIfCancellationRequested();
+            }
+
+            samples = next;
+            loadedAt = to;
+            Rebuild(from, to);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (Exception ex)
+        {
+            if (!ct.IsCancellationRequested)
+            {
+                loadedAt = null;
+                charts.Clear();
+                error = $"Nelze načíst data z API ({ex.Message}).";
+            }
+        }
+        finally
+        {
+            if (loadCts == request)
+            {
+                loadCts = null;
+                loading = false;
+                if (!disposed)
+                {
+                    StateHasChanged();
+                }
+            }
+        }
+    }
+
+    private void RebuildCurrent()
+    {
+        if (!loading && loadedAt is { } to)
+        {
+            Rebuild(to.AddHours(-hours), to);
+        }
+    }
+
+    private void Rebuild(DateTimeOffset from, DateTimeOffset to)
+    {
+        int window = WindowSeconds;
+        List<(Quantity, ChartSpec)> result = [];
+        foreach (Quantity quantity in SeriesBuilder.Quantities(Settings.PollutantsOrDefault()))
+        {
+            List<ChartSeries> series = [];
+            for (int i = 0; i < stations.Count; i++)
+            {
+                StationDto station = stations[i];
+                if (!selected.Contains(station.StationCode) || !samples.TryGetValue(station.StationCode, out List<SensorSampleDto>? list))
+                {
+                    continue;
+                }
+
+                IEnumerable<(DateTimeOffset, double?)> values = list.Select(sample => (
+                    sample.MeasuredAt,
+                    SeriesBuilder.SampleValue(sample, quantity.Code, station.Sps30CorrectionPercent, Settings.PressureAltitudeMeters)));
+                series.Add(new ChartSeries
+                {
+                    Label = StationToggles.DisplayName(station),
+                    Color = Settings.StationColor(i),
+                    Points = SeriesBuilder.Bucket(values, window)
+                });
+            }
+
+            bool isPm = quantity.Code.StartsWith("pm", StringComparison.Ordinal);
+            result.Add((quantity, new ChartSpec
+            {
+                Unit = quantity.Unit,
+                Decimals = quantity.Decimals,
+                Series = series,
+                Markers = showPeaks && isPm ? ChartSpec.Peaks(series, 1) : [],
+                XMin = from.ToUnixTimeMilliseconds(),
+                XMax = to.ToUnixTimeMilliseconds(),
+                BeginAtZero = quantity.BeginAtZero
+            }));
+        }
+
+        charts = result;
+    }
+
+    public void Dispose()
+    {
+        disposed = true;
+        Live.Changed -= OnLiveChanged;
+        loadCts?.Cancel();
+    }
+}

@@ -21,7 +21,9 @@
 }
 
 .navbar-brand {
-    font-size: 1.1rem;
+    font-size: 1.2rem;
+    font-weight: 650;
+    letter-spacing: -.025em;
 }
 
 .bi {
@@ -60,10 +62,11 @@
     }
 
     .nav-item ::deep .nav-link {
-        color: #d7d7d7;
+        color: #d6e5f4;
+        padding: 0 .65rem;
         background: none;
         border: none;
-        border-radius: 4px;
+        border-radius: .55rem;
         height: 3rem;
         display: flex;
         align-items: center;
@@ -72,7 +75,8 @@
     }
 
 .nav-item ::deep a.active {
-    background-color: rgba(255,255,255,0.37);
+    background-color: #26527d;
+    box-shadow: inset 3px 0 #60cced;
     color: white;
 }
 

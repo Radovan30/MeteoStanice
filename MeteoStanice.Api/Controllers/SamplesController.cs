@@ -287,11 +287,11 @@ public sealed class SamplesController(
 
         await using StreamWriter writer = new(Response.Body, new UTF8Encoding(false), 16 * 1024, leaveOpen: true);
         await writer.WriteLineAsync(
-            "Id,StationGuid,StationCode,SequenceNumber,MeasuredAtUtc,ReceivedAtUtc,ReceiveCount,LastReceivedAtUtc,TemperatureCelsius,HumidityPercent,PressureHpa,Bmp280TemperatureCelsius,Pm1,Pm25,Pm4,Pm10,NumberPm05,NumberPm1,NumberPm25,NumberPm4,NumberPm10,TypicalParticleSize,BatteryVoltage,BatteryLow,PowerSource,Sht40Status,Bmp280Status,Sps30Status,Status");
+            "Id,StationGuid,StationCode,SequenceNumber,MeasuredAtUtc,ReceivedAtUtc,ReceiveCount,LastReceivedAtUtc,TemperatureCelsius,HumidityPercent,PressureHpa,Bmp280TemperatureCelsius,Pm1,Pm25,Pm4,Pm10,NumberPm05,NumberPm1,NumberPm25,NumberPm4,NumberPm10,TypicalParticleSize,BatteryVoltage,BatteryLow,PowerSource,Sht40Status,Bmp280Status,Sps30Status,Status".AsMemory(), ct);
 
         await foreach (SensorSampleDto sample in query.AsAsyncEnumerable().WithCancellation(ct))
         {
-            await writer.WriteLineAsync(ToCsvRow(sample));
+            await writer.WriteLineAsync(ToCsvRow(sample).AsMemory(), ct);
         }
 
         await writer.FlushAsync(ct);
@@ -339,7 +339,7 @@ public sealed class SamplesController(
 
         await using StreamWriter writer = new(Response.Body, new UTF8Encoding(false), 16 * 1024, leaveOpen: true);
         await writer.WriteLineAsync(
-            "StationCode,ReceivedAtUtc,ProtocolVersion,FirmwareVersion,BootId,ReceivedCount,StoredCount,DuplicateCount,RejectedCount,FirstMeasuredAtUtc,LastMeasuredAtUtc,MaxDelaySeconds,QueuePendingCount,DroppedRamCount,DroppedFlashCount,StationRejectedCount");
+            "StationCode,ReceivedAtUtc,ProtocolVersion,FirmwareVersion,BootId,ReceivedCount,StoredCount,DuplicateCount,RejectedCount,FirstMeasuredAtUtc,LastMeasuredAtUtc,MaxDelaySeconds,QueuePendingCount,DroppedRamCount,DroppedFlashCount,StationRejectedCount".AsMemory(), ct);
 
         var rows = query
             .OrderBy(item => item.ReceivedAt)
@@ -365,7 +365,7 @@ public sealed class SamplesController(
                 Integer(batch.QueuePendingCount),
                 Integer(batch.DroppedRamCount),
                 Integer(batch.DroppedFlashCount),
-                Integer(batch.StationRejectedCount)));
+                Integer(batch.StationRejectedCount)).AsMemory(), ct);
         }
 
         await writer.FlushAsync(ct);

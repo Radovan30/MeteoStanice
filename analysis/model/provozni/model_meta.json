@@ -1,0 +1,55 @@
+{
+  "model": "iforest_v1",
+  "varianta": "provozni",
+  "vytvoreno_utc": "2026-12-22T07:41:17+00:00",
+  "metoda": "IsolationForest (scikit-learn), uceni bez ucitele",
+  "priznaky": [
+    "log_pm25",
+    "rozdil_od_ostatnich",
+    "variabilita",
+    "rh",
+    "pm1_pm25",
+    "velikost"
+  ],
+  "definice_priznaku": {
+    "log_pm25": "ln(1 + prumer PM2,5 [ug/m3] z 10s vzorku v 10min intervalu)",
+    "rozdil_od_ostatnich": "prumer 1min reziduii log-pomeru stanice k medianu stanic po odecteni klouzaveho zakladu (D3, okno PARAMS['mezi_stanicemi_zaklad']) v 10min intervalu",
+    "variabilita": "ln(1 + smerodatna odchylka PM2,5 [ug/m3] z 10s vzorku v 10min intervalu)",
+    "rh": "prumerna relativni vlhkost [%] v 10min intervalu",
+    "pm1_pm25": "median pomeru PM1/PM2,5 v 10min intervalu (jen vzorky s PM2,5 > 0,5 ug/m3)",
+    "velikost": "median typicke velikosti castic SPS30 [um] v 10min intervalu"
+  },
+  "interval": "10min, zarovnano na UTC, levy okraj",
+  "skore": "skore = -score_samples(x); vyssi = neobvyklejsi",
+  "prah_skore": 0.6522349275595306,
+  "onnx_offset": -0.6522349275595306,
+  "onnx_vystupy": {
+    "label": "1 normalni / -1 anomalie",
+    "scores": "decision_function = score_samples - offset_"
+  },
+  "prevod_onnx_na_skore": "skore = -(scores + onnx_offset)",
+  "parametry": {
+    "n_estimators": 300,
+    "contamination": 0.005,
+    "random_state": 20261203,
+    "max_samples": 256,
+    "mezi_stanicemi_zaklad": "6h"
+  },
+  "uceni": {
+    "od_utc": "2026-11-18 19:40:00+00:00",
+    "do_utc": "2026-12-20 17:20:00+00:00",
+    "intervalu": 12623,
+    "podle_stanic": {
+      "meteostanice-001": 4085,
+      "meteostanice-002": 4306,
+      "meteostanice-003": 4232
+    }
+  },
+  "verze": {
+    "python": "3.10.12",
+    "scikit-learn": "1.7.2",
+    "skl2onnx": "1.21.0",
+    "onnx": "1.23.2"
+  },
+  "referencnich_anomalii_vynechano": 14
+}

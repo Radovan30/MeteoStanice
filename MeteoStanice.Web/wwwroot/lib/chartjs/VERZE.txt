@@ -1,0 +1,4 @@
+chart.js 4.6.3
+chartjs-plugin-annotation 3.1.0
+chartjs-adapter-date-fns 3.0.0 (bundle obsahuje date-fns)
+Stazeno z npm 22. 12. 2026, licence MIT (viz LICENSE-*).

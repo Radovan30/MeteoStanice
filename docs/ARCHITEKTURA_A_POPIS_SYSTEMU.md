@@ -1,5 +1,7 @@
 # MeteoStanice - architektura a podrobný popis systému
 
+Podrobný popis běhu ESP32 včetně diagramů a chování při výpadcích: [Firmware ESP32](FIRMWARE_ESP32.md).
+
 ## 1. Účel dokumentu
 
 Tento dokument popisuje aktuální technický stav systému MeteoStanice. Je určen jako podklad pro technickou část diplomové práce. Popisuje:
@@ -34,25 +36,7 @@ Systém je navržen pro více fyzických stanic. Každá stanice má vlastní tr
 
 ## 3. Celková architektura
 
-```mermaid
-flowchart LR
-    SHT[SHT40\nteplota a vlhkost] --> ESP
-    BMP[BMP280\ntlak] --> ESP
-    SPS[SPS30\nprachové částice] --> ESP
-    PWR[ADC\nnapájení a baterie] --> ESP
-
-    ESP[TTGO T-Display ESP32\n.NET nanoFramework] -->|HTTP JSON\n10s vzorky a události| API[ASP.NET Core API]
-    ESP -->|SoftAP + HTTP port 80| SETUP[Lokální setup web\n192.168.4.1]
-    API --> EF[Entity Framework Core]
-    EF --> DB[(PostgreSQL)]
-    API --> AGG[10min agregace\nperiodický worker]
-    AGG --> QC[Pravidlová kontrola kvality]
-    AGG --> DB
-    API --> SIGNALR[SignalR hub]
-    SIGNALR -.-> DASH[MeteoStanice.Web\nkostra dashboardu]
-    DB -->|LISTEN/NOTIFY + čtení| MON[MeteoStanice.Monitor\nWPF: stav, alarmy, grafy]
-    DB -.-> ANALYTICS[Plán: SPS30 kalibrace,\nstatistika a detekce anomálií]
-```
+Diagram: [Celková architektura systému](diagramy/01_architektura_systemu.md) (jednotná podoba všech diagramů je v adresáři [`docs/diagramy`](diagramy/README.md)).
 
 Systém se skládá z následujících vrstev:
 
@@ -499,9 +483,17 @@ Detailnější diagnostika zůstává dostupná v samostatných počtech úspěc
 
 Tělo hlavní smyčky je od firmwaru 0.4.1 v bloku `try/catch`. Jedna nečekaná výjimka (displej, flash, napájení, NTP) proto neukončí hlavní vlákno; smyčka po 1 s pokračuje. Po pěti chybách za sebou se stanice restartuje.
 
-Samostatné vlákno `NanoMainLoopWatchdog` každých 10 s kontroluje, že hlavní smyčka od minulé kontroly prošla alespoň jedním cyklem. Používá počítadlo cyklů, ne čas, protože se hodiny při NTP synchronizaci posouvají. Když smyčka 180 s neproběhne (zablokované síťové nebo I2C volání, uváznutí), watchdog uloží událost `DeviceRestarted` se zdrojem `Watchdog` a důvodem (čeká na uložení nejvýš 5 s) a provede tvrdý restart (`Power.RebootDevice(RebootOption.NormalReboot)`). Během setup režimu je dohled pozastavený, protože portál blokuje smyčku záměrně.
+Samostatné vlákno `NanoMainLoopWatchdog` každých 10 s kontroluje počítadlo průchodů hlavní smyčkou. Posun hodin při synchronizaci NTP tak neovlivní dohled. Po 18 kontrolách beze změny (nominálně 180 s) se watchdog pokusí uložit událost `DeviceRestarted` s komponentou `Watchdog` a důvodem restartu. Na uložení čeká nejvýše 5 s a poté vyvolá restart pomocí `Power.RebootDevice(RebootOption.NormalReboot)`. Během konfiguračního režimu je dohled pozastavený, protože portál blokuje smyčku záměrně. Pokud uvázne celý runtime nanoFramework, může se zastavit i vlákno watchdogu.
 
-Důvodem byla dvě zaseknutí bez jakékoli události: 19. 11. 2026 stanice 002 (obnova až ručním restartem) a 24. 11. 2026 stanice 001 a 003 při výpadku databáze a API (77 min). Stanice 002 v druhém případě měřila dál a data dodala z fronty, takže nedostupný server sám o sobě měření nezastavuje; příčinu zablokování smyčky se z dat určit nepodařilo. Restart watchdogem se v datech projeví jako událost a krátká mezera, ne jako mnohahodinový výpadek. Softwarový watchdog nepomůže, pokud uvázne celý runtime nanoFramework; to by vyžadovalo hardwarový watchdog čipu.
+Podnětem k zavedení dohledu byly výpadky stanice 002 dne 19. 11. 2026 a stanic 001 a 003 při 77minutové nedostupnosti databáze a API dne 24. 11. 2026. Stanice 002 při druhém výpadku dál měřila a data později odeslala z fronty. Příčinu přerušení měření ostatních stanic se z dat nepodařilo určit.
+
+#### Provozní ověření k 23. 12. 2026
+
+Při poruše sběrnice I²C stanice 001 dne 12. 12. 2026 vzniklo v anotovaném úseku 4 400 záznamů v pravidelných desetisekundových rozestupech. Hlavní smyčka pokračovala i při chybách čtení senzorů. Dohled nad průchodem smyčkou by takovou poruchu nezachytil.
+
+Podle `SampleUploadBatches.FirmwareVersion` hlásila stanice 001 verzi 0.4.1 poprvé 12. 12. 2026 v 18:37 SEČ, až po uvedené poruše. Stanice 002 a 003 hlásily i 23. 12. verzi 0.4.0. Dne 18. 12. uplynulo na stanici 001 s verzí 0.4.1 mezi dvěma po sobě jdoucími vzorky 26 min 20 s. Deník zásahů (`StationAnnotations`) uvádí ruční restart. V `DeviceEvents` chybí záznam o zásahu watchdogu. Příčinu výpadku ani aktivaci watchdogu nelze z těchto údajů potvrdit.
+
+Pro ověření automatického restartu je třeba řízeně zablokovat hlavní smyčku při zachování běhu dohledového vlákna. Samostatný výpadek API ověří pokračování měření, ukládání do fronty a následné odeslání dat. Výsledky těchto řízených zkoušek zatím nejsou v provozních záznamech doloženy.
 
 ## 12. Lokální fronty a upload worker
 
@@ -673,18 +665,7 @@ Vzorek doručený včas, tedy do ještě otevřeného intervalu, přepočet nevy
 
 ### 15.1 Přehled vazeb
 
-```mermaid
-erDiagram
-    Stations ||--o{ Measurements : produces
-    Stations ||--o{ SensorSamples : produces
-    Stations ||--o{ DeviceEvents : reports
-    Stations ||--o| StationSettings : has
-    Stations ||--o{ SampleUploadBatches : uploads
-    Stations |o--o{ StationAnnotations : annotated_by
-    Measurements ||--o{ MeasurementQualityFlags : receives
-    SensorChannels ||--o{ MeasurementQualityFlags : identifies_channel
-    QualityChecks ||--o{ MeasurementQualityFlags : identifies_check
-```
+Diagram: [ER diagramy databáze](diagramy/04_databaze.md) – přehled, příznaky kvality a úplný model, generované z modelu EF Core skriptem `docs/diagramy/er_z_modelu.py`.
 
 PostgreSQL používá pro časy typ `timestamp with time zone`. Aplikace zapisuje UTC a lokální čas se vytváří až při zobrazení.
 
@@ -1101,36 +1082,7 @@ Měření označené zdrojem `BAT` dostane informační příznak `BatteryContex
 
 ## 17. Provozní tok jednoho měření
 
-```mermaid
-sequenceDiagram
-    participant Sensors as Senzory
-    participant ESP as ESP32 firmware
-    participant Queue as RAM/flash fronta
-    participant API as Backend API
-    participant DB as PostgreSQL
-    participant QC as Quality service
-    participant UI as SignalR klient
-    participant Mon as WPF Monitor
-
-    loop každých 10 sekund (po NTP a náběhu SPS30)
-        ESP->>Sensors: čtení SHT40, BMP280, SPS30
-        Sensors-->>ESP: hodnoty nebo chyba
-        ESP->>Queue: vzorek do RAM (do flash jen při chybě uploadu)
-        Queue->>API: POST /api/samples (1 vzorek, backlog po 6)
-        API->>DB: idempotentní uložení SensorSample + SampleUploadBatch
-        DB-->>Mon: NOTIFY SensorSamples
-        API-->>Queue: HTTP 200 (stored, duplicate, rejected)
-        Queue->>Queue: odstranění potvrzených vzorků
-    end
-
-    Note over API: 15 s po hranici 10min okna (worker),<br/>nebo pozdní vzorek z flash fronty
-    API->>DB: sestavení Measurement ze SensorSamples
-    API->>QC: vyhodnocení pravidel
-    QC-->>API: příznaky kvality
-    API->>DB: vložení MeasurementQualityFlags
-    DB-->>Mon: NOTIFY Measurements
-    API->>UI: measurementReceived (nový nebo změněný agregát)
-```
+Diagramy: [Registrace stanice a odeslání měření](diagramy/05_sekvence_registrace_upload.md) a [Tok dat od senzorů do databáze](diagramy/03_tok_dat.md).
 
 ## 18. Časy v systému
 

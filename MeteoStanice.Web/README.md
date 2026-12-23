@@ -1,0 +1,74 @@
+# MeteoStanice.Web – ukázková webová aplikace
+
+Blazor Server (.NET 10) nad `MeteoStanice.Api`. Slouží jako ukázka mimo diplomovou práci. Web nečte databázi přímo, používá jen GET endpointy API (bez klíče) a SignalR hub `/hubs/meteo`. Do databáze nic nezapisuje.
+
+## Stránky
+
+| Stránka | Adresa | Co ukazuje |
+|---|---|---|
+| Monitoring | `/` | Karty aktivních stanic jako v Monitoru: PM1, PM2,5, PM4, PM10 se štítkem úrovně, teplota, vlhkost a tlak přepočtený na hladinu moře. Dále stav stanice (V POŘÁDKU / VAROVÁNÍ / CHYBA / NEMĚŘÍ) se seznamem problémů, čas posledního 10s vzorku a 10min průměru a napájení. |
+| Průběh měření | `/prubeh` | Grafy PM1–PM10, teploty, vlhkosti a tlaku za 1, 2, 8, 12 nebo 24 h. Vybrané stanice jsou v jednom grafu, u PM je vyznačený vrchol (maximum). Přímý odkaz na jednu stanici: `/prubeh?stanice=<kód>`. |
+| Vyhodnocení období | `/vyhodnoceni` | Volí se období (nejvýše 31 dní) a stanice a volá se `GET /api/analysis`. Zobrazí se souhrn po stanicích (úplnost, výpadky, podpětí, D1–D4, D6), filtr podle typu události a graf PM2,5 s vyznačenými úseky a vrcholy. Pod ním je graf skóre modelu D6 s prahem a tabulka událostí. Kliknutím na událost se graf přiblíží na její úsek. |
+
+## Vyhodnocení všech veličin
+
+Stránka Vyhodnocení má přepínač **Souhrn | PM1 | PM2,5 | PM4 | PM10 | Teplota | Vlhkost | Tlak**.
+
+- **Souhrn** ukazuje stav stanic (úplnost, výpadky, podpětí, běh na baterii, chyby čtení SHT40/BMP280/SPS30, pořadí frakcí PM, příznaky z agregace, model D6), tabulku D1–D4 podle veličin a události PM2,5, meteorologických veličin a celé stanice.
+- **Veličina** ukazuje D1–D4 po stanicích, graf veličiny s vyznačenými úseky (u PM i vrcholy), události této veličiny, chyby senzoru, který ji měří, a příznaky z agregace.
+- D3 porovnává nejméně tři stanice umístěné vedle sebe. Dostupnost se posuzuje pro každou veličinu zvlášť podle souběžných platných měření. Pomlčka v tabulce značí, že chyběla data pro vyhodnocení. Nula znamená, že detektor proběhl a žádnou odchylku nenašel.
+- Model D6 hodnotí pouze PM2,5. Potřebuje výsledek porovnání D3 pro PM2,5 a další vstupní hodnoty. Skóre se zobrazí jen pro celé desetiminutové intervaly uvnitř výběru. Při výběru jedné nebo dvou stanic zůstávají dostupné D1, D2, D4 a kontroly provozu.
+- Tříhodinový přesah na obou stranách období poskytuje kontext pro detektory. Do souhrnů se počítají jen vzorky od začátku období do jeho konce bez posledního okamžiku. U výpadků se započítá jen část uvnitř období.
+- Podpětí se používá při určování poruch částicového senzoru SPS30. Anotace se používají pouze pro veličiny vyjmenované v `AffectedChannels`. Prázdný seznam platí pro všechny veličiny.
+- Parametry D1–D4 pro jiné veličiny než PM2,5 jsou odvozené z exportu dat skriptem `analysis/ukazka_web/parametry_velicin.py` (výstup `analysis/vysledky_20261223_veliciny`). Jsou jen pro tuto ukázku, v diplomové práci nejsou.
+- Grafy na stránce Vyhodnocení ukazují hodnoty tak, jak je vyhodnocuje backend: PM bez korekce SPS30 a tlak na stanici (ne přepočtený na hladinu moře).
+- Uložené příznaky z `MeteoStanice.Quality` (kontrola 10min průměrů při agregaci) se zobrazují zvlášť pro aktivní stanice zahrnuté do výsledku.
+
+### Ověření výpočtu
+
+Z kořene repozitáře spusťte `dotnet test MeteoStanice.Analysis.Tests`. Základní testy používají syntetická měření a uložená referenční skóre z Pythonu. Pro úplné srovnání s výsledky z 20. 12. 2026 nastavte před spuštěním v PowerShellu `$env:METEO_TEST_DATA` na cestu ke složce exportu s tabulkami `Stations` a `SensorsSample` ve formátu CSV. Bez této proměnné xUnit označí testy vyžadující export jako přeskočené.
+
+## Spuštění
+
+1. Spusťte `MeteoStanice.Api` (výchozí adresa `http://localhost:5181/`, v Dockeru `http://<server>:5080/`).
+2. V `appsettings.json` (nebo v neverzovaném `appsettings.Local.json` či proměnné `Web__ApiBaseUrl`) nastavte `Web:ApiBaseUrl`.
+3. Spusťte `MeteoStanice.Web` (profil `http`, adresa `http://localhost:5231`).
+
+Vyhodnocení období potřebuje v API projekt `MeteoStanice.Analysis` a endpoint `GET /api/analysis`. Graf vyhodnocení u období nad 48 h používá endpoint `GET /api/measurements/{stationGuid}?from&to` (10min agregáty), který je v API nově doplněný.
+
+## Jak se data obnovují
+
+- Výběr stanic na Monitoringu zachovává šířku karet podle dostupného prostoru. Tlačítko **Vše** vrátí všechny stanice.
+- Na stránce Průběh měření změna stanice nebo délky období přeruší předchozí načítání. Grafy se obnoví společně po načtení všech vybraných stanic.
+- Běžící vyhodnocení lze zastavit tlačítkem **Zrušit výpočet**. Změna období, stanic nebo odchod ze stránky také zruší probíhající požadavek.
+- Poslední 10s vzorky se načítají každých `LivePollSeconds` (10 s) z `/api/samples/latest`. API nemá notifikaci o 10s vzorcích, proto se dotazuje periodicky. Jde o jeden dotaz na stanici přes index.
+- 10min průměry přicházejí živě přes SignalR (`measurementReceived`). Záložně se načítají každých 5 min.
+- Události firmwaru se načítají každou minutu (`/api/events/{guid}/recent`).
+- Jedno spojení na API sdílejí všechny otevřené prohlížeče (`Services/LiveUpdates.cs`).
+
+## Grafy
+
+Grafy kreslí [Chart.js](https://www.chartjs.org/) 4 s pluginem [chartjs-plugin-annotation](https://www.chartjs.org/chartjs-plugin-annotation/) (vyznačené úseky, prahy, vrcholy) a adaptérem `chartjs-adapter-date-fns` pro časovou osu. Knihovny jsou uložené v `wwwroot/lib/chartjs` (verze a licence MIT tamtéž), takže web nepotřebuje přístup na CDN.
+
+Napojení na Blazor je vlastní a malé: JS modul `wwwroot/js/charts.js` a komponenta `Components/Charts/TimeChart.razor`, která dostává popis grafu `ChartSpec` (řady, úseky, vrcholy, vodorovné čáry). Obal pax.BlazorChartJs se nepoužívá, protože nepodporuje plugin anotací.
+
+## Rozdíly proti aplikaci Monitor
+
+- Hodnocení stavu stanice je zjednodušené (`Services/StationHealth.cs`): aktuálnost dat, stav posledního 10min intervalu, stav senzorů v 10s vzorku, baterie a chyby firmwaru za poslední hodinu. Příznaky kvality agregátů ani časově omezené události se nevyhodnocují.
+- Web nemá zvukový alarm ani režim widgetu.
+- PM jsou stejně jako v Monitoru včetně korekce SPS30 stanice. Tlak se přepočítává na hladinu moře barometrickou rovnicí s výškou `PressureAltitudeMeters`.
+
+## Nastavení (`Web` v appsettings.json)
+
+| Klíč | Výchozí | Význam |
+|---|---|---|
+| `ApiBaseUrl` | `http://localhost:5181/` | adresa API |
+| `LivePollSeconds` | 10 | interval načítání 10s vzorků |
+| `LiveMaxAgeSeconds` | 120 | starší 10s vzorek se nezobrazuje jako aktuální |
+| `LiveOfflineAfterSeconds` | 300 | bez 10s vzorku déle → varování |
+| `AggregateOfflineMinutes` | 25 | bez 10s vzorku i 10min průměru déle → NEMĚŘÍ |
+| `RecentEventMinutes` | 60 | jak staré chyby firmwaru ovlivňují stav |
+| `PressureAltitudeMeters` | 242 | nadmořská výška pro přepočet tlaku |
+| `HumidityWarningHigh` | 85 | od této vlhkosti se zobrazí upozornění u ukazatele |
+| `TimeZone` | `Europe/Prague` | časové pásmo zobrazení |
+| `StationColors`, `Pollutants` | jako Monitor | barvy stanic, prahy a barvy PM |

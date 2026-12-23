@@ -33,7 +33,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
-from prepare_db_export import (EVENT_COLUMNS, SAMPLE_COLUMNS, STATION_COLUMNS, power_windows, read_table,  # noqa: E402
+from prepare_db_export import (EVENT_COLUMNS, SAMPLE_COLUMNS, STATION_COLUMNS, read_table, undervoltage_windows,  # noqa: E402
                                single)
 
 SAMPLE_SECONDS = 10
@@ -74,7 +74,7 @@ def load(folder: Path, date_from: str | None, date_to: str | None):
         samples[column] = pd.to_numeric(samples[column].replace("", np.nan), errors="coerce")
     samples["ReceiveCount"] = pd.to_numeric(samples["ReceiveCount"], errors="coerce")
     samples["Excluded"] = False
-    for station, start, end in power_windows(events):
+    for station, start, end in undervoltage_windows(samples):
         mask = (samples["StationId"] == station) & samples["MeasuredAt"].between(start, end)
         samples.loc[mask, "Excluded"] = True
     if date_from:

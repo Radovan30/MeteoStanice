@@ -1,0 +1,97 @@
+/* Styly webove ukazky MeteoStanice (barvy odpovidaji aplikaci Monitor). */
+
+.page-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .5rem 1.5rem; margin-bottom: .75rem; }
+html { scrollbar-gutter: stable; }
+body { color: #18304a; font-family: "Segoe UI", system-ui, sans-serif; }
+.page-head h1 { font-size: 1.55rem; font-weight: 650; letter-spacing: -.025em; margin: 0; }
+.live-info { display: flex; flex-wrap: wrap; gap: .25rem 1rem; font-size: .85rem; color: #53677d; font-variant-numeric: tabular-nums; }
+.nav-icon { width: 1.1rem; height: 1.1rem; margin-right: .55rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+/* Vyber stanic */
+.station-toggles { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; margin-bottom: .75rem; }
+.station-toggle { border: 1px solid #ccd7e4; border-radius: .55rem; padding: .35rem .7rem; font-size: .87rem; font-weight: 600; background: white; color: #526379; display: inline-flex; align-items: center; gap: .45rem; overflow-wrap: anywhere; }
+.station-toggle.on, .station-toggle:hover { border-color: var(--station-color); }
+.station-toggle.on { background: color-mix(in srgb, var(--station-color) 9%, white); color: #142e49; }
+.selection-mark { display: grid; place-items: center; border: 1px solid var(--station-color); border-radius: .25rem; width: 1rem; height: 1rem; flex-shrink: 0; line-height: 1; background: var(--station-color); color: white; }
+.station-toggle.off .selection-mark { background: white; color: transparent; }
+.empty-selection, .reading-guide { color: #526379; font-size: .88rem; margin-top: 1rem; }
+.reading-guide { max-width: 78ch; }
+.reading-guide summary { font-weight: 600; }
+.toggle-status { width: .55rem; height: .55rem; border-radius: 50%; border: 1px solid #fff; }
+.toggle-status.health-ok { background: #2E7D32; }
+.toggle-status.health-warning { background: #E09A00; }
+.toggle-status.health-error { background: #C62828; }
+.toggle-status.health-offline { background: #616161; }
+
+/* Karty stanic */
+/* auto-fill zachova sirku sloupcu i po skryti jedne nebo vice stanic. */
+.station-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 22rem), 1fr)); gap: 1rem; max-width: 90rem; align-items: start; }
+.station-card, .chart-box { min-width: 0; border: 1px solid #dae3ee; border-radius: .85rem; background: white; box-shadow: 0 3px 10px #17314b09; }
+.station-card { border-top: 4px solid var(--station-color); padding: .85rem; container-type: inline-size; }
+.station-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: .5rem; padding-bottom: .7rem; border-bottom: 1px solid #e8edf4; overflow-wrap: anywhere; }
+.station-name { font-weight: 600; font-size: 1.1rem; color: var(--station-color); }
+.station-sub { font-size: .78rem; color: #666; }
+.station-sub span + span::before { content: " · "; }
+.station-actions { display: flex; gap: .4rem; align-items: center; }
+.chart-link { display: grid; place-items: center; width: 2rem; height: 2rem; border-radius: .5rem; color: #38536e; background: #eff4f9; }
+.chart-link:hover { color: #16395b; background: #dce9f7; }
+.health-badge { font-size: .75rem; font-weight: 700; padding: .2rem .55rem; border-radius: .3rem; color: #fff; letter-spacing: .02em; }
+.health-ok { background: #2E7D32; }
+.health-warning { background: #E09A00; }
+.health-error { background: #C62828; }
+.health-offline { background: #616161; }
+.gauge-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .75rem .25rem; margin: .8rem 0; }
+.gauge-row.pollutants { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@container (max-width: 19rem) {
+    .gauge-row.pollutants { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.gauge { display: flex; flex-direction: column; align-items: center; text-align: center; }
+.gauge svg { max-width: 100%; height: auto; font-variant-numeric: tabular-nums; }
+.gauge-value { font-size: 22px; font-weight: 600; fill: #222; }
+.gauge-unit { font-size: 11px; fill: #666; }
+.gauge-label { font-size: .82rem; font-weight: 600; margin-top: -.3rem; }
+.gauge-badge { font-size: .7rem; color: #fff; border-radius: .25rem; padding: 0 .4rem; margin-top: .1rem; }
+.gauge-note { font-size: .7rem; color: #B26A00; max-width: 110px; text-align: center; }
+.issue-list { margin: .4rem 0 .2rem; padding-left: 1.1rem; font-size: .82rem; }
+.issue-list .issue-error { color: #C62828; }
+.issue-list .issue-warning { color: #8A5A00; }
+.issue-list .issue-offline { color: #424242; font-weight: 600; }
+.station-foot { display: flex; flex-direction: column; gap: .15rem; font-size: .78rem; font-variant-numeric: tabular-nums; color: #4c6279; border-radius: .55rem; background: #f3f7fb; padding: .6rem .75rem; margin-top: .65rem; }
+
+/* Grafy */
+.toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem 1rem; margin-bottom: 1rem; }
+.toolbar .station-toggles { margin-bottom: 0; }
+.chart-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 30rem), 1fr)); gap: .85rem; }
+.chart-grid[aria-busy="true"] { opacity: .55; pointer-events: none; }
+.chart-box { padding: .7rem .8rem; margin-bottom: .5rem; }
+.chart-grid .chart-box { margin-bottom: 0; }
+.chart-title { font-size: .85rem; font-weight: 600; color: #333; margin-bottom: .2rem; }
+.chart-canvas { position: relative; width: 100%; min-width: 0; }
+.chart-canvas canvas { max-width: 100%; }
+.table-responsive { background: white; }
+.chart-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; margin: .5rem 0 .3rem; font-size: .85rem; }
+
+/* Vyhodnoceni */
+.eval-form { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: flex-start; margin-bottom: .75rem; }
+.eval-form .station-toggles { margin-bottom: 0; }
+.eval-meta { display: flex; flex-wrap: wrap; gap: .25rem 1.5rem; font-size: .85rem; margin-bottom: .25rem; }
+.eval-notes { font-size: .8rem; color: #6d4c00; background: #fff8e1; border: 1px solid #ffe082; border-radius: .3rem; padding: .4rem .5rem .4rem 1.5rem; }
+.summary-table { font-size: .82rem; }
+.summary-table th { font-weight: 600; background: #f6f6f6; vertical-align: bottom; }
+.cell-bad { background: #fdecea; color: #b71c1c; font-weight: 600; }
+.dot-inline { display: inline-block; width: .65rem; height: .65rem; border-radius: 50%; margin-right: .35rem; }
+.kind-filter { display: flex; flex-wrap: wrap; gap: .35rem; margin-bottom: .4rem; }
+.kind-chip { border: 2px solid var(--kind-color); border-radius: 999px; background: #fff; font-size: .8rem; padding: .1rem .6rem; color: #222; }
+.kind-chip.on { background: color-mix(in srgb, var(--kind-color) 18%, white); }
+.kind-chip.off { opacity: .55; text-decoration: line-through; }
+.kind-badge { border-left: 4px solid var(--kind-color); padding-left: .35rem; font-size: .82rem; }
+.event-table { font-size: .82rem; }
+.event-table td { vertical-align: top; }
+
+/* Prepinac velicin na strance Vyhodnoceni */
+.view-tabs { display: flex; flex-wrap: wrap; gap: .25rem; margin: .75rem 0 .25rem; border-bottom: 2px solid #dee2e6; }
+.view-tab { border: 1px solid #dee2e6; border-bottom: none; border-radius: .35rem .35rem 0 0; background: #f6f6f6; padding: .3rem .8rem; font-size: .88rem; color: #333; }
+.view-tab.on { background: #fff; font-weight: 600; border-color: #9aa5b1; box-shadow: 0 2px 0 #fff; }
+.view-count { display: inline-block; min-width: 1.3rem; margin-left: .3rem; padding: 0 .3rem; border-radius: 999px; background: #e0e0e0; font-size: .72rem; text-align: center; }
+.view-tab.on .view-count { background: #1b6ec2; color: #fff; }

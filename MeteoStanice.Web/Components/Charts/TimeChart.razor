@@ -1,0 +1,89 @@
+@implements IAsyncDisposable
+@inject IJSRuntime JS
+
+<div class="chart-box">
+    @if (!string.IsNullOrEmpty(Title))
+    {
+        <div class="chart-title">@Title</div>
+    }
+    <div class="chart-canvas" style="height:@(Height)px">
+        <canvas @ref="canvas"></canvas>
+    </div>
+</div>
+
+@code {
+    /// <summary>Popis grafu. Pri zmene predejte novou instanci, graf se pak prekresli.</summary>
+    [Parameter, EditorRequired] public ChartSpec Spec { get; set; } = default!;
+
+    [Parameter] public string? Title { get; set; }
+
+    [Parameter] public int Height { get; set; } = 220;
+
+    private ElementReference canvas;
+    private IJSObjectReference? module;
+    private string? chartId;
+    private ChartSpec? rendered;
+    private Task rendering = Task.CompletedTask;
+    private bool disposed;
+
+    protected override Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!disposed && rendering.IsCompleted && !ReferenceEquals(rendered, Spec))
+        {
+            rendering = RenderLatestAsync();
+        }
+
+        return rendering;
+    }
+
+    private async Task RenderLatestAsync()
+    {
+        try
+        {
+            module ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/charts.js");
+            // Behem JS volani se muze zmenit Spec. Preskocime mezistavy a dokreslime posledni vyber.
+            while (!disposed && !ReferenceEquals(rendered, Spec))
+            {
+                ChartSpec current = Spec;
+                if (chartId is null)
+                {
+                    chartId = await module.InvokeAsync<string>("create", canvas, current.ToJs());
+                }
+                else
+                {
+                    await module.InvokeVoidAsync("update", chartId, current.ToJs());
+                }
+
+                rendered = current;
+            }
+        }
+        catch (JSDisconnectedException)
+        {
+            // Prohlizec se odpojil, neni co kreslit.
+        }
+        catch (OperationCanceledException) when (disposed)
+        {
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        disposed = true;
+        try
+        {
+            await rendering;
+            if (module is not null)
+            {
+                if (chartId is not null)
+                {
+                    await module.InvokeVoidAsync("destroy", chartId);
+                }
+
+                await module.DisposeAsync();
+            }
+        }
+        catch (JSDisconnectedException)
+        {
+        }
+    }
+}

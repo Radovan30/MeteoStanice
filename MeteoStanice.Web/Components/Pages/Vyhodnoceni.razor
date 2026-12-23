@@ -1,0 +1,837 @@
+@page "/vyhodnoceni"
+@implements IDisposable
+@inject MeteoApiClient Api
+@inject LiveUpdates Live
+@inject IOptions<WebOptions> SettingsOptions
+@inject TimeDisplay Times
+
+<PageTitle>Vyhodnocení období – Meteo stanice</PageTitle>
+
+<div class="page-head">
+    <h1>Vyhodnocení dat za období</h1>
+</div>
+
+<div class="eval-form">
+    <div>
+        <label class="form-label small mb-0" for="od">Od</label>
+        <input id="od" type="datetime-local" class="form-control form-control-sm" @bind="fromLocal" @bind:format="yyyy-MM-ddTHH:mm" @bind:after="CancelRun" />
+    </div>
+    <div>
+        <label class="form-label small mb-0" for="do">Do</label>
+        <input id="do" type="datetime-local" class="form-control form-control-sm" @bind="toLocal" @bind:format="yyyy-MM-ddTHH:mm" @bind:after="CancelRun" />
+    </div>
+    <div class="btn-group btn-group-sm align-self-end" role="group" aria-label="Rychlá volba období">
+        <button type="button" class="btn btn-outline-secondary" @onclick="() => Last(TimeSpan.FromHours(24))">24 h</button>
+        <button type="button" class="btn btn-outline-secondary" @onclick="() => Last(TimeSpan.FromDays(3))">3 dny</button>
+        <button type="button" class="btn btn-outline-secondary" @onclick="() => Last(TimeSpan.FromDays(7))">7 dní</button>
+        <button type="button" class="btn btn-outline-secondary" @onclick="() => Last(TimeSpan.FromDays(31))">31 dní</button>
+    </div>
+    @if (stations.Count > 0)
+    {
+        <div class="align-self-end">
+            <StationToggles Stations="stations" Selected="selected" SelectionChanged="CancelRun" />
+        </div>
+    }
+    <div class="align-self-end">
+        @if (running)
+        {
+            <button type="button" class="btn btn-outline-danger btn-sm" @onclick="CancelRun">Zrušit výpočet</button>
+        }
+        else
+        {
+            <button type="button" class="btn btn-primary btn-sm" disabled="@(selected.Count == 0)" @onclick="RunAsync">Vyhodnotit</button>
+        }
+    </div>
+</div>
+
+@if (running)
+{
+    <p class="text-muted">Výpočet běží v backendu (D1–D4 pro všechny veličiny, D7, chyby senzorů, napájení a model D6), u delšího období trvá řádově sekundy až desítky sekund.</p>
+}
+
+@if (error is not null)
+{
+    <div class="alert alert-warning">@error</div>
+}
+
+@if (result is not null)
+{
+    <div class="eval-meta">
+        <span><b>Období:</b> @Times.Full(result.From) – @Times.Full(result.To)</span>
+        @if (ShowModelScores)
+        {
+            <span><b>Model D6:</b> @result.ModelVersion, práh skóre @Measures.Format(result.ModelThreshold, 4)</span>
+        }
+        <span><b>Vyhodnoceno:</b> @Times.Full(result.GeneratedAt)</span>
+    </div>
+    @if (result.Notes.Count > 0)
+    {
+        <ul class="eval-notes">
+            @foreach (string note in result.Notes)
+            {
+                <li>@note</li>
+            }
+        </ul>
+    }
+
+    <div class="view-tabs" role="tablist" aria-label="Zobrazená veličina">
+        <button type="button" role="tab" class="view-tab @(view == SummaryView ? "on" : "")" aria-selected="@(view == SummaryView ? "true" : "false")"
+                @onclick="() => SetView(SummaryView)">
+            Souhrn
+        </button>
+        @foreach (ChannelInfo channel in AnalysisLabels.Channels)
+        {
+            int count = EventsFor(channel.Code).Count;
+            <button type="button" role="tab" class="view-tab @(view == channel.Code ? "on" : "")" aria-selected="@(view == channel.Code ? "true" : "false")"
+                    @onclick="() => SetView(channel.Code)">
+                @channel.Label
+                @if (count > 0)
+                {
+                    <span class="view-count">@count</span>
+                }
+            </button>
+        }
+    </div>
+
+    @if (view == SummaryView)
+    {
+        <h2 class="h5 mt-3">Souhrn po stanicích</h2>
+        <div class="table-responsive">
+            <table class="table table-sm table-bordered summary-table">
+                <thead>
+                    <tr>
+                        <th>Stanice</th>
+                        <th title="Přijaté / očekávané 10s vzorky">Úplnost</th>
+                        <th>Výpadky (D7)</th>
+                        <th title="Vzorky doručené se zpožděním (z fronty)">Pozdní doručení</th>
+                        <th title="Napětí pod 3,2 V">Podpětí</th>
+                        <th title="Úseky s napájením z baterie">Na baterii</th>
+                        <th title="10s vzorky s neplatným čtením senzoru: SHT40 / BMP280 / SPS30">Chyby čtení SHT40 / BMP280 / SPS30</th>
+                        <th title="Vzorky, kde neplatí PM1 ≤ PM2,5 ≤ PM4 ≤ PM10">Pořadí PM</th>
+                        <th title="Příznaky uložené při tvorbě 10min průměrů (MeteoStanice.Quality)">Příznaky agregace</th>
+                        <th>Neobvyklé intervaly (D6)</th>
+                        <th>Max. skóre D6</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (StationAnalysisSummaryDto row in result.Stations)
+                    {
+                        int sensorErrors = row.Sht40ErrorSamples + row.Bmp280ErrorSamples + row.Sps30ErrorSamples;
+                        <tr>
+                            <td><span class="dot-inline" style="background:@StationColor(row.StationCode)"></span>@row.StationCode</td>
+                            <td class="num">@Measures.Format(row.CompletenessPercent, 1) % <span class="text-muted small">(@row.ReceivedSamples.ToString("N0") / @row.ExpectedSamples.ToString("N0"))</span></td>
+                            <td class="num">@row.GapCount <span class="text-muted small">(@Measures.Format(row.GapMinutes, 0) min)</span></td>
+                            <td class="num">@row.LateDeliveryCount</td>
+                            <td class="num @(row.UndervoltageWindows > 0 ? "cell-bad" : "")">@row.UndervoltageWindows</td>
+                            <td class="num">@row.BatteryWindows</td>
+                            <td class="num @(sensorErrors > 0 ? "cell-bad" : "")">
+                                @row.Sht40ErrorSamples.ToString("N0") / @row.Bmp280ErrorSamples.ToString("N0") / @row.Sps30ErrorSamples.ToString("N0")
+                            </td>
+                            <td class="num @(row.ParticleOrderViolations > 0 ? "cell-bad" : "")">@row.ParticleOrderViolations</td>
+                            <td class="num">@row.QualityFlagCount</td>
+                            <td class="num">@(row.MaxScore.HasValue ? row.UnusualIntervals.ToString() : "–")</td>
+                            <td class="num">@Measures.Format(row.MaxScore, 3)</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+
+        <h2 class="h5 mt-3">Detektory D1–D4 podle veličin</h2>
+        <div class="table-responsive">
+            <table class="table table-sm table-bordered summary-table">
+                <thead>
+                    <tr>
+                        <th>Veličina</th>
+                        <th>Mimo rozsah (D1)</th>
+                        <th>Špičky (D2)</th>
+                        <th>Odchylka od ostatních (D3)</th>
+                        <th>Zamrzlá hodnota (D4)</th>
+                        <th>Události</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (ChannelInfo channel in AnalysisLabels.Channels)
+                    {
+                        List<ChannelAnalysisSummaryDto> rows = ChannelRows(channel.Code);
+                        int outOfRange = rows.Sum(r => r.OutOfRange);
+                        int flatlines = rows.Sum(r => r.Flatlines);
+                        <tr style="cursor:pointer" title="Zobrazit veličinu @channel.Label" @onclick="() => SetView(channel.Code)">
+                            <td>@channel.Label</td>
+                            <td class="num @(outOfRange > 0 ? "cell-bad" : "")">@outOfRange</td>
+                            <td class="num">@rows.Sum(r => r.Spikes)</td>
+                            <td class="num">@(rows.Any(r => r.CrossStationAvailable) ? rows.Sum(r => r.CrossStationDeviations).ToString() : "–")</td>
+                            <td class="num @(flatlines > 0 ? "cell-bad" : "")">@flatlines</td>
+                            <td class="num">@EventsFor(channel.Code).Count</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+        <p class="text-muted small">
+            Počty jsou úseky za všechny vybrané stanice. Kliknutím na řádek se zobrazí graf veličiny s vyznačenými úseky.
+            Parametry detektorů pro jiné veličiny než PM2,5 jsou odvozené z dat jen pro tuto ukázku (analysis/ukazka_web/parametry_velicin.py).
+        </p>
+    }
+    else if (CurrentChannel is { } current)
+    {
+        <h2 class="h5 mt-3">@current.Label po stanicích</h2>
+        <div class="table-responsive">
+            <table class="table table-sm table-bordered summary-table">
+                <thead>
+                    <tr>
+                        <th>Stanice</th>
+                        <th>Platné vzorky</th>
+                        <th>Min [@current.Unit]</th>
+                        <th>Max [@current.Unit]</th>
+                        <th>Mimo rozsah (D1)</th>
+                        <th>Špičky (D2)</th>
+                        <th>Odchylka od ostatních (D3)</th>
+                        <th>Zamrzlá hodnota (D4)</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (StationAnalysisSummaryDto station in result.Stations)
+                    {
+                        ChannelAnalysisSummaryDto? row = station.Channels.FirstOrDefault(item => item.Channel == current.Code);
+                        <tr>
+                            <td><span class="dot-inline" style="background:@StationColor(station.StationCode)"></span>@station.StationCode</td>
+                            @if (row is null)
+                            {
+                                <td colspan="7" class="text-muted">bez výsledku (backend tuto veličinu nevyhodnotil)</td>
+                            }
+                            else
+                            {
+                                <td class="num">@row.ValidSamples.ToString("N0")</td>
+                                <td class="num">@Measures.Format(row.Min, current.Decimals)</td>
+                                <td class="num">@Measures.Format(row.Max, current.Decimals)</td>
+                                <td class="num @(row.OutOfRange > 0 ? "cell-bad" : "")">@row.OutOfRange</td>
+                                <td class="num">@row.Spikes</td>
+                                <td class="num">@(row.CrossStationAvailable ? row.CrossStationDeviations.ToString() : "–")</td>
+                                <td class="num @(row.Flatlines > 0 ? "cell-bad" : "")">@row.Flatlines</td>
+                            }
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+
+    <h2 class="h5 mt-3">Co se v datech děje</h2>
+    @if (CurrentEvents.Count == 0)
+    {
+        <p>V období nebyla pro tento pohled nalezena žádná událost.</p>
+    }
+    else
+    {
+        <div class="kind-filter" role="group" aria-label="Filtr typu události">
+            @foreach (IGrouping<string, AnalysisEventDto> group in CurrentEvents.GroupBy(item => item.Kind).OrderBy(item => AnalysisLabels.Kind(item.Key).Order))
+            {
+                KindInfo info = AnalysisLabels.Kind(group.Key);
+                bool on = !hiddenKinds.Contains(group.Key);
+                <button type="button" class="kind-chip @(on ? "on" : "off")" style="--kind-color:@info.Color" aria-pressed="@(on ? "true" : "false")"
+                        @onclick="() => ToggleKind(group.Key)">
+                    <span aria-hidden="true">@info.Icon</span> @info.Label <b>@group.Count()</b>
+                </button>
+            }
+        </div>
+    }
+    @if (view == SummaryView)
+    {
+        <p class="text-muted small">
+            V souhrnu jsou události PM2,5, teploty, vlhkosti, tlaku a celé stanice. PM1, PM4 a PM10 měří týž senzor jako PM2,5 a jejich úseky se
+            s PM2,5 většinou kryjí, proto jsou jen v pohledu dané veličiny.
+        </p>
+    }
+
+    @if (valueChart is not null)
+    {
+        <div class="chart-toolbar">
+            @if (zoom is not null)
+            {
+                <span>Přiblíženo: @Times.Full(zoom.Value.From) – @Times.Full(zoom.Value.To)</span>
+                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="ResetZoom">Celé období</button>
+            }
+            else
+            {
+                <span class="text-muted small">Kliknutím na událost v tabulce se graf přiblíží na její úsek.</span>
+            }
+            @if (chartNote is not null)
+            {
+                <span class="text-muted small">@chartNote</span>
+            }
+        </div>
+        <TimeChart Spec="valueChart" Title="@ChartTitle" Height="300" />
+    }
+    @if (scoreChart is not null && ShowModelScores)
+    {
+        <TimeChart Spec="scoreChart" Title="Skóre modelu D6 po 10 min (nad prahem = neobvyklý interval)" Height="200" />
+    }
+
+    @if (VisibleEvents.Count > 0)
+    {
+        <div class="table-responsive mt-2">
+            <table class="table table-sm table-hover event-table">
+                <thead>
+                    <tr>
+                        <th>Od</th>
+                        <th>Délka</th>
+                        <th>Stanice</th>
+                        <th>Týká se</th>
+                        <th>Typ</th>
+                        <th>Popis</th>
+                        <th title="Nejvyšší hodnota veličiny v úseku (u baterie nejnižší napětí, u chyby senzoru počet vzorků)">Max</th>
+                        @if (ShowModelScores)
+                        {
+                            <th title="Nejvyšší skóre modelu D6 v úseku">Skóre</th>
+                        }
+                        <th>Metody</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (AnalysisEventDto item in VisibleEvents)
+                    {
+                        KindInfo info = AnalysisLabels.Kind(item.Kind);
+                        <tr class="@(ReferenceEquals(item, selectedEvent) ? "table-active" : "")" style="cursor:pointer" @onclick="() => Select(item)"
+                            title="Přiblížit graf na tento úsek">
+                            <td class="text-nowrap">@Times.Short(item.From)</td>
+                            <td class="text-nowrap">@TimeDisplay.Duration(item.To - item.From)</td>
+                            <td>@string.Join(", ", item.Stations)</td>
+                            <td class="small">@AnalysisLabels.Target(item.Channel)</td>
+                            <td class="text-nowrap">
+                                <span class="kind-badge" style="--kind-color:@info.Color"><span aria-hidden="true">@info.Icon</span> @info.Label</span>
+                                <div class="small text-muted">@AnalysisLabels.Severity(item.Severity)</div>
+                            </td>
+                            <td><b>@item.Title</b><div class="small">@item.Description</div></td>
+                            <td class="num">@Measures.Format(item.MaxValue ?? item.MaxPm25, 2)</td>
+                            @if (ShowModelScores)
+                            {
+                                <td class="num">@Measures.Format(item.MaxScore, 3)</td>
+                            }
+                            <td class="small">@string.Join(", ", item.Methods.Select(AnalysisLabels.Method))</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+
+    <h2 class="h5 mt-3">Příznaky z kontroly při agregaci</h2>
+    @if (CurrentQualityFlags.Count == 0)
+    {
+        <p class="text-muted small">Kontrola 10min průměrů (MeteoStanice.Quality) v tomto pohledu nic neoznačila.</p>
+    }
+    else
+    {
+        <p class="text-muted small">
+            Příznaky uložené v databázi při tvorbě 10min průměrů (pevné prahy nad průměry, nikoli nad 10s vzorky). Doplňují detektory výše, nejsou s nimi sloučené.
+        </p>
+        <div class="table-responsive">
+            <table class="table table-sm table-bordered summary-table">
+                <thead>
+                    <tr>
+                        <th>Stanice</th>
+                        <th>Týká se</th>
+                        <th>Kontrola</th>
+                        <th>Závažnost</th>
+                        <th>Počet intervalů</th>
+                        <th>První</th>
+                        <th>Poslední</th>
+                        <th>Zpráva</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (QualityGroup group in QualityGroups)
+                    {
+                        <tr>
+                            <td>@group.StationCode</td>
+                            <td>@AnalysisLabels.Target(group.Channel)</td>
+                            <td>@AnalysisLabels.QualityCheck(group.Check)</td>
+                            <td>@AnalysisLabels.Severity(group.Severity)</td>
+                            <td class="num">@group.Count</td>
+                            <td class="text-nowrap">@Times.Short(group.First)</td>
+                            <td class="text-nowrap">@Times.Short(group.Last)</td>
+                            <td class="small">@group.Message</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+
+    <p class="text-muted small">
+        Typ události určuje pravidlo podle toho, které metody úsek označily a kolik stanic se ho účastní (společná změna všech stanic je pravděpodobně skutečná změna ovzduší nebo počasí).
+        @if (ShowModelScores)
+        {
+            <span>Model D6 označuje neobvyklé intervaly PM2,5. Typ vady neurčuje.</span>
+        }
+        Výsledky jsou pomocné a vyžadují kontrolu, nejde o potvrzené vady.
+    </p>
+}
+
+@code {
+    private const string SummaryView = "summary";
+    private static readonly TimeSpan RawSampleLimit = TimeSpan.FromHours(48);
+    private static readonly HashSet<string> SummaryHiddenChannels = ["pm1", "pm4", "pm10"];
+
+    private readonly HashSet<string> selected = [];
+    private readonly HashSet<string> hiddenKinds = [];
+    private List<StationDto> stations = [];
+    private DateTime fromLocal;
+    private DateTime toLocal;
+    private bool running;
+    private string? error;
+    private string? chartNote;
+    private string view = SummaryView;
+    private AnalysisResultDto? result;
+    private AnalysisEventDto? selectedEvent;
+    private (DateTimeOffset From, DateTimeOffset To)? zoom;
+    private ChartData data = ChartData.Empty;
+    private ChartSpec? valueChart;
+    private ChartSpec? scoreChart;
+    private bool ShowModelScores => view is SummaryView or "pm25" && result?.Scores.Count > 0;
+    private CancellationTokenSource? cts;
+    private readonly CancellationTokenSource lifetime = new();
+
+    /// <summary>Data pro grafy: do 48 h 10s vzorky, u delsiho obdobi 10min agregaty (klic = kod stanice).</summary>
+    private sealed record ChartData(
+        IReadOnlyDictionary<string, List<SensorSampleDto>> Samples,
+        IReadOnlyDictionary<string, List<MeasurementDto>> Measurements,
+        bool Raw,
+        int WindowSeconds)
+    {
+        public static readonly ChartData Empty = new(
+            new Dictionary<string, List<SensorSampleDto>>(), new Dictionary<string, List<MeasurementDto>>(), true, 10);
+    }
+
+    /// <summary>Priznaky kvality jedne stanice, kanalu a kontroly souhrnne.</summary>
+    private sealed record QualityGroup(string StationCode, string Channel, string Check, string Severity, int Count,
+        DateTimeOffset First, DateTimeOffset Last, string Message);
+
+    private WebOptions Settings => SettingsOptions.Value;
+
+    private ChannelInfo? CurrentChannel => AnalysisLabels.Channel(view);
+
+    /// <summary>Velicina, jejiz prubeh se kresli (v souhrnu PM2,5).</summary>
+    private ChannelInfo ChartChannel => CurrentChannel ?? AnalysisLabels.Channel("pm25")!;
+
+    private string ChartTitle => view == SummaryView
+        ? "PM2,5 [µg/m³] s vyznačenými událostmi souhrnu"
+        : $"{ChartChannel.Label} [{ChartChannel.Unit}] s vyznačenými událostmi";
+
+    private List<AnalysisEventDto> CurrentEvents
+    {
+        get
+        {
+            if (result is null)
+            {
+                return [];
+            }
+
+            return view == SummaryView
+                ? result.Events.Where(item => !SummaryHiddenChannels.Contains(item.Channel)).ToList()
+                : EventsFor(view);
+        }
+    }
+
+    private List<AnalysisEventDto> VisibleEvents => CurrentEvents
+        .Where(item => !hiddenKinds.Contains(item.Kind))
+        .OrderBy(item => item.From)
+        .ToList();
+
+    private List<AnalysisQualityFlagDto> CurrentQualityFlags
+    {
+        get
+        {
+            if (result is null)
+            {
+                return [];
+            }
+
+            if (view == SummaryView)
+            {
+                return result.QualityFlags;
+            }
+
+            string sensor = ChartChannel.Sensor;
+            return result.QualityFlags.Where(item => item.Channel == view || item.Channel == sensor).ToList();
+        }
+    }
+
+    private List<QualityGroup> QualityGroups => CurrentQualityFlags
+        .GroupBy(item => (item.StationCode, item.Channel, item.Check, item.Severity))
+        .Select(group => new QualityGroup(group.Key.StationCode, group.Key.Channel, group.Key.Check, group.Key.Severity, group.Count(),
+            group.Min(item => item.IntervalEnd), group.Max(item => item.IntervalEnd), group.First().Message))
+        .OrderBy(group => group.StationCode)
+        .ThenByDescending(group => group.Count)
+        .ToList();
+
+    /// <summary>
+    /// Udalosti, ktere patri k velicine: jeji D1-D4 (a D6 u PM2,5), chyby senzoru, ktery ji meri,
+    /// u PM poradi frakci a udalosti cele stanice (vypadek, pozdni doruceni, baterie).
+    /// </summary>
+    private List<AnalysisEventDto> EventsFor(string channel)
+    {
+        if (result is null)
+        {
+            return [];
+        }
+
+        string sensor = AnalysisLabels.Channel(channel)?.Sensor ?? string.Empty;
+        bool particle = sensor == "sps30";
+        return result.Events
+            .Where(item => item.Channel == channel
+                           || item.Channel.Length == 0
+                           || item.Channel == sensor
+                           || (particle && item.Channel == "pm"))
+            .ToList();
+    }
+
+    private List<ChannelAnalysisSummaryDto> ChannelRows(string channel)
+    {
+        if (result is null)
+        {
+            return [];
+        }
+
+        return result.Stations.SelectMany(item => item.Channels).Where(item => item.Channel == channel).ToList();
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        DateTime now = Times.NowLocal();
+        toLocal = new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute, 0);
+        fromLocal = toLocal.AddHours(-24);
+        CancellationToken ct = lifetime.Token;
+        try
+        {
+            var available = Live.Stations.Count > 0 ? Live.Stations : await Api.GetStationsAsync(ct);
+            ct.ThrowIfCancellationRequested();
+            stations = available.Where(item => item.IsActive).ToList();
+            foreach (StationDto station in stations)
+            {
+                selected.Add(station.StationCode);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex)
+        {
+            error = $"Nelze načíst stanice z API ({ex.Message}).";
+        }
+    }
+
+    private void Last(TimeSpan period)
+    {
+        CancelRun();
+        DateTime now = Times.NowLocal();
+        toLocal = new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute, 0);
+        fromLocal = toLocal - period;
+    }
+
+    private string StationColor(string code)
+    {
+        int index = stations.FindIndex(item => item.StationCode == code);
+        return index < 0 ? "#9E9E9E" : Settings.StationColor(index);
+    }
+
+    private void CancelRun()
+    {
+        cts?.Cancel();
+        cts = null;
+        running = false;
+        error = null;
+    }
+
+    private async Task RunAsync()
+    {
+        DateTimeOffset from = Times.FromLocal(fromLocal);
+        DateTimeOffset to = Times.FromLocal(toLocal);
+        if (to <= from)
+        {
+            error = "Konec období musí být po jeho začátku.";
+            return;
+        }
+
+        if (to - from > TimeSpan.FromDays(31))
+        {
+            error = "Nejdelší vyhodnocované období je 31 dní.";
+            return;
+        }
+
+        if (selected.Count == 0)
+        {
+            error = "Vyberte alespoň jednu stanici.";
+            return;
+        }
+
+        CancelRun();
+        using var request = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        cts = request;
+        CancellationToken ct = request.Token;
+        StationDto[] targets = stations.Where(item => selected.Contains(item.StationCode)).ToArray();
+        running = true;
+        error = null;
+        result = null;
+        selectedEvent = null;
+        zoom = null;
+        valueChart = null;
+        scoreChart = null;
+        hiddenKinds.Clear();
+        StateHasChanged();
+
+        try
+        {
+            (AnalysisResultDto? analysis, string? apiError) = await Api.GetAnalysisAsync(from, to, targets.Select(s => s.StationCode), ct);
+            ct.ThrowIfCancellationRequested();
+            if (analysis is null)
+            {
+                error = apiError ?? "Vyhodnocení se nepodařilo.";
+                return;
+            }
+
+            (ChartData loaded, string note) = await LoadChartDataAsync(analysis.From, analysis.To, targets, ct);
+            ct.ThrowIfCancellationRequested();
+            result = analysis;
+            data = loaded;
+            chartNote = note;
+            BuildCharts();
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex)
+        {
+            if (!ct.IsCancellationRequested)
+            {
+                error = $"Vyhodnocení se nepodařilo ({ex.Message}).";
+            }
+        }
+        finally
+        {
+            if (cts == request)
+            {
+                cts = null;
+                running = false;
+            }
+        }
+    }
+
+    /// <summary>Do 48 h 10s vzorky (pro graf prumer do oken, nejvyse asi 1500 bodu), u delsiho obdobi 10min agregaty.</summary>
+    private async Task<(ChartData Data, string Note)> LoadChartDataAsync(
+        DateTimeOffset from, DateTimeOffset to, StationDto[] targets, CancellationToken ct)
+    {
+        var samples = new Dictionary<string, List<SensorSampleDto>>();
+        var measurements = new Dictionary<string, List<MeasurementDto>>();
+        string? note = null;
+        bool raw = to - from <= RawSampleLimit;
+        int window = SeriesBuilder.WindowSeconds(to - from, 1500);
+        foreach (StationDto station in targets)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                if (raw)
+                {
+                    samples[station.StationCode] = await Api.GetSamplesAsync(station.StationGuid, from, to, ct);
+                }
+                else
+                {
+                    measurements[station.StationCode] = await Api.GetMeasurementsAsync(station.StationGuid, from, to, ct);
+                }
+
+                ct.ThrowIfCancellationRequested();
+            }
+            catch (HttpRequestException ex)
+            {
+                note = $"Průběh se nepodařilo načíst ({ex.Message}).";
+            }
+        }
+
+        note ??= raw
+            ? $"Křivky: průměr 10s vzorků po {(window < 60 ? $"{window} s" : $"{window / 60.0:0.#} min")}; PM bez korekce SPS30 a tlak na stanici, stejně jako je vyhodnocuje backend."
+            : "Křivky: 10min průměry (u období nad 48 h); PM bez korekce SPS30 a tlak na stanici.";
+        return (new ChartData(samples, measurements, raw, window), note);
+    }
+
+    /// <summary>Hodnota z 10s vzorku tak, jak ji vyhodnocuje backend: bez korekce SPS30 a s tlakem na stanici.</summary>
+    private static double? SampleValue(SensorSampleDto sample, string code) => code == "pressure"
+        ? (Measures.SensorOk(sample.Bmp280Status) ? sample.PressureHpa : null)
+        : SeriesBuilder.SampleValue(sample, code, 0, 0);
+
+    private static double? AggregateValue(MeasurementDto measurement, string code) => code switch
+    {
+        "pm1" => measurement.Pm1,
+        "pm25" => measurement.Pm25,
+        "pm4" => measurement.Pm4,
+        "pm10" => measurement.Pm10,
+        "temperature" => measurement.TemperatureCelsius,
+        "humidity" => measurement.HumidityPercent,
+        "pressure" => measurement.PressureHpa,
+        _ => null
+    };
+
+    private void SetView(string value)
+    {
+        view = value;
+        selectedEvent = null;
+        zoom = null;
+        hiddenKinds.Clear();
+        BuildCharts();
+    }
+
+    private void BuildCharts()
+    {
+        if (result is null)
+        {
+            return;
+        }
+
+        ChannelInfo channel = ChartChannel;
+        long xMin = (zoom?.From ?? result.From).ToUnixTimeMilliseconds();
+        long xMax = (zoom?.To ?? result.To).ToUnixTimeMilliseconds();
+
+        List<ChartSeries> series = [];
+        if (data.Raw)
+        {
+            foreach (KeyValuePair<string, List<SensorSampleDto>> item in data.Samples.OrderBy(pair => pair.Key))
+            {
+                series.Add(new ChartSeries
+                {
+                    Label = item.Key,
+                    Color = StationColor(item.Key),
+                    Points = SeriesBuilder.Bucket(item.Value.Select(s => (s.MeasuredAt, SampleValue(s, channel.Code))), data.WindowSeconds)
+                });
+            }
+        }
+        else
+        {
+            foreach (KeyValuePair<string, List<MeasurementDto>> item in data.Measurements.OrderBy(pair => pair.Key))
+            {
+                series.Add(new ChartSeries
+                {
+                    Label = item.Key,
+                    Color = StationColor(item.Key),
+                    Points = SeriesBuilder.Points(item.Value.Select(m => (m.MeasuredAt, AggregateValue(m, channel.Code))), TimeSpan.FromMinutes(25))
+                });
+            }
+        }
+
+        // Vrcholy (jen u PM) v zobrazenem useku: pri priblizeni se hleda maximum jen ve vyrezu.
+        List<ChartSeries> visibleForPeaks = series
+            .Select(item => new ChartSeries
+            {
+                Label = item.Label,
+                Color = item.Color,
+                Points = item.Points.Where(point => point.X >= xMin && point.X <= xMax).ToList()
+            })
+            .ToList();
+
+        List<ChartBox> boxes = VisibleEvents
+            .Select(item =>
+            {
+                KindInfo info = AnalysisLabels.Kind(item.Kind);
+                bool isSelected = ReferenceEquals(item, selectedEvent);
+                long start = item.From.ToUnixTimeMilliseconds();
+                // Kratke useky (napr. jedna spicka) by byly v grafu neviditelne: nejmene 0,4 % sirky osy.
+                long minWidth = Math.Max(60_000, (xMax - xMin) / 250);
+                long end = Math.Max(item.To.ToUnixTimeMilliseconds(), start + minWidth);
+                return new ChartBox
+                {
+                    XMin = start,
+                    XMax = end,
+                    Color = Measures.WithAlpha(info.Color, isSelected ? 0.35 : 0.16),
+                    BorderColor = isSelected ? info.Color : null,
+                    Label = isSelected || zoom is not null ? $"{info.Icon} {info.Label} ({string.Join(", ", item.Stations)})" : null
+                };
+            })
+            .ToList();
+
+        valueChart = new ChartSpec
+        {
+            Unit = channel.Unit,
+            Decimals = channel.Decimals,
+            Series = series,
+            Boxes = boxes,
+            Markers = channel.BeginAtZero ? ChartSpec.Peaks(visibleForPeaks, channel.Decimals) : [],
+            XMin = xMin,
+            XMax = xMax,
+            BeginAtZero = channel.BeginAtZero
+        };
+
+        if (!ShowModelScores)
+        {
+            scoreChart = null;
+            return;
+        }
+
+        List<ChartSeries> scoreSeries = result.Scores
+            .GroupBy(item => item.StationCode)
+            .OrderBy(group => group.Key)
+            .Select(group => new ChartSeries
+            {
+                Label = group.Key,
+                Color = StationColor(group.Key),
+                Points = SeriesBuilder.Points(group.Select(item => (item.IntervalStart, (double?)item.Score)), TimeSpan.FromMinutes(25)),
+                PointRadius = 0
+            })
+            .ToList();
+
+        scoreChart = new ChartSpec
+        {
+            Unit = "skóre",
+            Decimals = 3,
+            Series = scoreSeries,
+            Boxes = boxes.Where(box => box.BorderColor is not null).ToList(),
+            HLines = [new ChartHLine { Y = result.ModelThreshold, Color = "#C62828", Label = $"práh {Measures.Format(result.ModelThreshold, 3)}" }],
+            XMin = xMin,
+            XMax = xMax
+        };
+    }
+
+    private void ToggleKind(string kind)
+    {
+        if (!hiddenKinds.Remove(kind))
+        {
+            hiddenKinds.Add(kind);
+        }
+
+        if (selectedEvent is not null && hiddenKinds.Contains(selectedEvent.Kind))
+        {
+            selectedEvent = null;
+        }
+
+        BuildCharts();
+    }
+
+    private void Select(AnalysisEventDto item)
+    {
+        selectedEvent = item;
+        TimeSpan duration = item.To - item.From;
+        TimeSpan pad = duration < TimeSpan.FromMinutes(20) ? TimeSpan.FromMinutes(20) : duration;
+        DateTimeOffset from = item.From - pad;
+        DateTimeOffset to = item.To + pad;
+        if (result is not null)
+        {
+            from = from < result.From ? result.From : from;
+            to = to > result.To ? result.To : to;
+        }
+
+        zoom = (from, to);
+        BuildCharts();
+    }
+
+    private void ResetZoom()
+    {
+        zoom = null;
+        selectedEvent = null;
+        BuildCharts();
+    }
+
+    public void Dispose()
+    {
+        lifetime.Cancel();
+        lifetime.Dispose();
+    }
+}

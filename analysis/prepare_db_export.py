@@ -7,9 +7,9 @@ Vstup (slozka):  SensorSamples*.csv, Stations*.csv, DeviceEvents*.csv
 Vystup:          jeden CSV se sloupcem StationCode a sloupcem ExcludedReason.
 
 ExcludedReason oznaci vzorky, ktere se NEMAJI pouzit pro porovnani stanic, protoze vznikly
-za doloženého technickeho stavu stanice (udalost v DeviceEvents):
-  - napajeni z baterie s nizkym napetim: od MainsPowerLost / BatteryLow do MainsPowerRestored
-    (podpeti zpusobi nesmyslne hodnoty SPS30, napr. > 1000 ug/m3).
+za doloženého technickeho stavu stanice:
+  - podpeti clanku (BatteryVoltage < 3,2 V ve vzorku): SPS30 pak vraci nesmyslne hodnoty
+    (19. 11. a 15. 12. 2026 az desitky tisic ug/m3). Prah a duvod viz UNDERVOLTAGE_V.
 Puvodni vzorky se NEMAZOU ani nemeni; jen se oznaci. Pocty oznacenych vzorku vypise skript.
 
 Poradi sloupcu odpovida schematu databaze (migrace AddSensorSamples, AddSampleNumberConcentrations,
@@ -41,14 +41,20 @@ TEXT_COLUMNS = {"Id", "StationId", "BatteryLow", "PowerSource", "Sht40Status", "
 
 
 def read_table(path: Path, columns: list[str]) -> pd.DataFrame:
-    has_header = path.read_text(encoding="utf-8", errors="ignore")[:3] == "Id,"
+    with path.open(encoding="utf-8-sig") as src:
+        first = src.readline(200)
+    has_header = first.startswith("Id,") or first.startswith(columns[0] + ",")
     if has_header:
-        return pd.read_csv(path, keep_default_na=False)
-    return pd.read_csv(path, header=None, names=columns, keep_default_na=False)
+        return pd.read_csv(path, keep_default_na=False, low_memory=False)
+    return pd.read_csv(path, header=None, names=columns, keep_default_na=False, low_memory=False)
+
+
+# Alternativni nazvy souboru exportu (napr. preklep "SensorsSample" v rucnim exportu).
+ALIASES = {"SensorSamples": ["SensorSamples", "SensorsSample", "SensorSample"]}
 
 
 def single(folder: Path, prefix: str) -> Path:
-    files = sorted(folder.glob(f"{prefix}*.csv"))
+    files = sorted(f for name in ALIASES.get(prefix, [prefix]) for f in folder.glob(f"{name}*.csv"))
     if not files:
         sys.exit(f"Ve slozce {folder} chybi {prefix}*.csv")
     return files[-1]
@@ -75,6 +81,32 @@ def power_windows(events: pd.DataFrame) -> list[tuple[str, pd.Timestamp, pd.Time
     return windows
 
 
+# Podpeti: SPS30 pri napeti clanku pod asi 3,15 V vraci nesmyslne koncentrace (az desitky tisic ug/m3),
+# overeno 19. 11. a 15. 12. 2026. Pod 3,0 V firmware navic chybne hlasi napajeni z kabelu (SRC),
+# proto se vylucuje podle napeti ve vzorku, ne podle zdroje napajeni ani udalosti.
+UNDERVOLTAGE_V = 3.2
+UNDERVOLTAGE_MERGE = pd.Timedelta(seconds=60)
+# SPS30 se po obnoveni napeti ustaluje (19. 11. 2026 jeste 10 s po obnoveni 1 748 ug/m3), proto se usek prodluzuje.
+UNDERVOLTAGE_TAIL = pd.Timedelta(seconds=60)
+
+
+def undervoltage_mask(samples: pd.DataFrame) -> pd.Series:
+    voltage = pd.to_numeric(samples["BatteryVoltage"].replace("", pd.NA), errors="coerce")
+    return voltage < UNDERVOLTAGE_V
+
+
+def undervoltage_windows(samples: pd.DataFrame) -> list[tuple[str, pd.Timestamp, pd.Timestamp]]:
+    """Souvisle useky vzorku s napetim clanku pod UNDERVOLTAGE_V (StationId, od, do); mezery do 60 s se slucuji."""
+    low = samples.loc[undervoltage_mask(samples), ["StationId", "MeasuredAt"]].sort_values(["StationId", "MeasuredAt"])
+    windows = []
+    for station, group in low.groupby("StationId"):
+        times = group["MeasuredAt"]
+        breaks = times.diff() > UNDERVOLTAGE_MERGE
+        for _, seg in times.groupby(breaks.cumsum()):
+            windows.append((station, seg.iloc[0], seg.iloc[-1] + UNDERVOLTAGE_TAIL))
+    return windows
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("folder", type=Path, help="slozka s CSV exporty tabulek")
@@ -93,12 +125,12 @@ def main() -> None:
     events["OccurredAt"] = pd.to_datetime(events["OccurredAt"], utc=True, format="ISO8601")
 
     samples["ExcludedReason"] = ""
-    for station, start, end in power_windows(events):
+    for station, start, end in undervoltage_windows(samples):
         mask = (samples["StationId"] == station) & (samples["MeasuredAt"] >= start) & (samples["MeasuredAt"] <= end)
-        samples.loc[mask, "ExcludedReason"] = "power_battery_low_or_lost"
+        samples.loc[mask, "ExcludedReason"] = "undervoltage"
         code = samples.loc[samples["StationId"] == station, "StationCode"].iloc[0]
-        print(f"{code}: {start:%Y-%m-%d %H:%M:%S} - {end:%Y-%m-%d %H:%M:%S} UTC napajeni z baterie, "
-              f"oznaceno {int(mask.sum())} vzorku")
+        print(f"{code}: {start:%Y-%m-%d %H:%M:%S} - {end:%Y-%m-%d %H:%M:%S} UTC podpeti clanku "
+              f"(< {UNDERVOLTAGE_V} V), oznaceno {int(mask.sum())} vzorku")
 
     out = pd.DataFrame({
         "Id": samples["Id"],

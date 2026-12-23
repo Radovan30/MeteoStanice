@@ -1,3 +1,4 @@
+using MeteoStanice.Analysis;
 using MeteoStanice.Api.Hubs;
 using MeteoStanice.Api.Services;
 using MeteoStanice.Data;
@@ -23,6 +24,12 @@ builder.Services.AddScoped<MeasurementQualityService>();
 builder.Services.AddScoped<StationRegistrationService>();
 builder.Services.AddScoped<SensorSampleAggregationService>();
 builder.Services.AddHostedService<SensorSampleAggregationWorker>();
+// Vyhodnoceni dat za obdobi (GET /api/analysis): sdileny model D6 se nacte pri prvnim vypoctu skore.
+string modelFolder = builder.Configuration["Analysis:ModelFolder"]
+    ?? Path.Combine(AppContext.BaseDirectory, "Models", "iforest_v1");
+builder.Services.AddSingleton(_ => IsolationForestModel.Load(modelFolder));
+builder.Services.AddSingleton<PeriodAnalyzer>();
+builder.Services.AddScoped<PeriodAnalysisService>();
 builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
