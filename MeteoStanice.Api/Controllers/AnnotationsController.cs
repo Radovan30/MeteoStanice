@@ -12,12 +12,12 @@ using Microsoft.EntityFrameworkCore;
 namespace MeteoStanice.Api.Controllers;
 
 /// <summary>
-/// Intervention log and reference annotations. Reading is public on the LAN,
-/// Only the append-only journal action accepts a separate, restricted password.
+/// Intervention log and reference annotations. The journal password is restricted
+/// to ordinary entries. Reference anomalies require the separate administrator key.
 /// </summary>
 [ApiController]
 [Route("api/annotations")]
-public sealed class AnnotationsController(MeteoDbContext dbContext) : ControllerBase
+public sealed class AnnotationsController(MeteoDbContext dbContext, IConfiguration configuration) : ControllerBase
 {
     /// <summary>
     /// Returns annotations overlapping the time range, optionally for one station
@@ -80,11 +80,7 @@ public sealed class AnnotationsController(MeteoDbContext dbContext) : Controller
     public Task<ActionResult<StationAnnotationDto>> Create(StationAnnotationRequest request, CancellationToken ct)
         => InsertAsync(request, ct);
 
-    /// <summary>Add a journal note without changing the reference anomalies used in analysis.</summary>
-    [HttpPost("journal")]
-    [EnableRateLimiting("journal")]
-    public async Task<ActionResult<StationAnnotationDto>> AddJournalEntry(
-        StationAnnotationRequest request, [FromServices] IConfiguration configuration, CancellationToken ct)
+    private ActionResult? CheckJournalAccess()
     {
         string? password = configuration["Journal:Password"];
         if (string.IsNullOrWhiteSpace(password))
@@ -98,15 +94,41 @@ public sealed class AnnotationsController(MeteoDbContext dbContext) : Controller
             return Unauthorized();
         }
 
-        // A journal entry must never influence the detectors, even for SensorFault / InducedAnomaly.
+        return null;
+    }
+
+    [HttpPost("journal")]
+    [EnableRateLimiting("journal")]
+    public async Task<ActionResult<StationAnnotationDto>> AddJournalEntry(
+        StationAnnotationRequest request, CancellationToken ct, bool ongoing = false)
+    {
+        if (CheckJournalAccess() is { } error) return error;
         request.IsAnomaly = false;
-        request.EndsAt ??= request.StartsAt;
+        if (!ongoing) request.EndsAt ??= request.StartsAt;
         return await InsertAsync(request, ct);
+    }
+
+    [HttpPut("journal/{id:guid}")]
+    [EnableRateLimiting("journal")]
+    public async Task<ActionResult<StationAnnotationDto>> EditJournalEntry(
+        Guid id, StationAnnotationRequest request, DateTimeOffset version, CancellationToken ct)
+    {
+        if (CheckJournalAccess() is { } error) return error;
+        request.IsAnomaly = false;
+        return await UpdateAsync(id, request, version, journalOnly: true, ct);
+    }
+
+    [HttpDelete("journal/{id:guid}")]
+    [EnableRateLimiting("journal")]
+    public async Task<IActionResult> RemoveJournalEntry(Guid id, DateTimeOffset version, CancellationToken ct)
+    {
+        if (CheckJournalAccess() is { } error) return error;
+        return await DeleteAsync(id, version, journalOnly: true, ct);
     }
 
     private async Task<ActionResult<StationAnnotationDto>> InsertAsync(StationAnnotationRequest request, CancellationToken ct)
     {
-        StationAnnotation annotation = new() { CreatedAt = DateTimeOffset.UtcNow };
+        StationAnnotation annotation = new() { CreatedAt = DatabaseNow() };
         ActionResult? error = await ApplyAsync(annotation, request, ct);
         if (error is not null)
         {
@@ -120,33 +142,70 @@ public sealed class AnnotationsController(MeteoDbContext dbContext) : Controller
 
     [HttpPut("{id:guid}")]
     [AdminApiKey]
-    public async Task<ActionResult<StationAnnotationDto>> Update(Guid id, StationAnnotationRequest request, CancellationToken ct)
-    {
-        StationAnnotation? annotation = await dbContext.StationAnnotations
-            .Include(item => item.Station)
-            .SingleOrDefaultAsync(item => item.Id == id, ct);
-        if (annotation is null)
-        {
-            return NotFound();
-        }
+    public Task<ActionResult<StationAnnotationDto>> Update(Guid id, StationAnnotationRequest request,
+        CancellationToken ct, DateTimeOffset? version = null)
+        => UpdateAsync(id, request, version, journalOnly: false, ct);
 
+    // Test the version and permission in the write itself, even if an administrator
+    // has just promoted the record to a reference anomaly in a different window.
+    private IQueryable<StationAnnotation> Writable(Guid id, DateTimeOffset? version, bool journalOnly)
+    {
+        var query = dbContext.StationAnnotations.Where(a => a.Id == id);
+        if (journalOnly) query = query.Where(a => !a.IsAnomaly);
+        if (version.HasValue)
+        {
+            var utc = version.Value.ToUniversalTime();
+            query = query.Where(a => (a.UpdatedAt ?? a.CreatedAt) == utc);
+        }
+        return query;
+    }
+
+    private async Task<ActionResult<StationAnnotationDto>> UpdateAsync(Guid id, StationAnnotationRequest request,
+        DateTimeOffset? version, bool journalOnly, CancellationToken ct)
+    {
+        var query = Writable(id, version, journalOnly);
+        var annotation = await query.AsNoTracking().SingleOrDefaultAsync(ct);
+        if (annotation is null) return await WriteFailureAsync(id, journalOnly, ct);
         ActionResult? error = await ApplyAsync(annotation, request, ct);
         if (error is not null)
         {
             return error;
         }
 
-        annotation.UpdatedAt = DateTimeOffset.UtcNow;
-        await dbContext.SaveChangesAsync(ct);
+        annotation.UpdatedAt = DatabaseNow();
+        int changed = await query.ExecuteUpdateAsync(set => set
+            .SetProperty(a => a.StationId, annotation.StationId)
+            .SetProperty(a => a.StartsAt, annotation.StartsAt)
+            .SetProperty(a => a.EndsAt, annotation.EndsAt)
+            .SetProperty(a => a.Category, annotation.Category)
+            .SetProperty(a => a.Title, annotation.Title)
+            .SetProperty(a => a.Description, annotation.Description)
+            .SetProperty(a => a.AffectedChannels, annotation.AffectedChannels)
+            .SetProperty(a => a.IsAnomaly, annotation.IsAnomaly)
+            .SetProperty(a => a.Author, annotation.Author)
+            .SetProperty(a => a.UpdatedAt, annotation.UpdatedAt), ct);
+        if (changed == 0) return await WriteFailureAsync(id, journalOnly, ct);
         return Map(annotation);
     }
 
     [HttpDelete("{id:guid}")]
     [AdminApiKey]
-    public async Task<IActionResult> Delete(Guid id, CancellationToken ct)
+    public Task<IActionResult> Delete(Guid id, CancellationToken ct, DateTimeOffset? version = null)
+        => DeleteAsync(id, version, journalOnly: false, ct);
+
+    private async Task<IActionResult> DeleteAsync(Guid id, DateTimeOffset? version, bool journalOnly, CancellationToken ct)
     {
-        int deleted = await dbContext.StationAnnotations.Where(item => item.Id == id).ExecuteDeleteAsync(ct);
-        return deleted == 0 ? NotFound() : NoContent();
+        int deleted = await Writable(id, version, journalOnly).ExecuteDeleteAsync(ct);
+        return deleted == 0 ? await WriteFailureAsync(id, journalOnly, ct) : NoContent();
+    }
+
+    private async Task<ActionResult> WriteFailureAsync(Guid id, bool journalOnly, CancellationToken ct)
+    {
+        bool? reference = await dbContext.StationAnnotations.Where(a => a.Id == id)
+            .Select(a => (bool?)a.IsAnomaly).SingleOrDefaultAsync(ct);
+        if (reference is null) return NotFound();
+        if (journalOnly && reference.Value) return StatusCode(StatusCodes.Status403Forbidden);
+        return Conflict();
     }
 
     private IQueryable<StationAnnotation> Query(Guid? stationGuid, DateTimeOffset? from, DateTimeOffset? to)
@@ -216,6 +275,13 @@ public sealed class AnnotationsController(MeteoDbContext dbContext) : Controller
         annotation.IsAnomaly = request.IsAnomaly ?? AnnotationCategories.IsAnomalyByDefault(category);
         annotation.Author = Truncate(request.Author, 80);
         return null;
+    }
+
+    private static DateTimeOffset DatabaseNow()
+    {
+        // The response must match the microsecond precision stored by PostgreSQL.
+        var now = DateTimeOffset.UtcNow;
+        return now.AddTicks(-(now.Ticks % 10));
     }
 
     private static StationAnnotationDto Map(StationAnnotation item)

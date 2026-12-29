@@ -1,20 +1,23 @@
 # MeteoStanice.Web – ukázková webová aplikace
 
-Blazor Server (.NET 10) nad `MeteoStanice.Api`. Slouží jako ukázka mimo diplomovou práci. Web čte data přes API a SignalR hub `/hubs/meteo`. Jedinou operací zápisu je přidání poznámky do deníku přes API.
+Blazor Server (.NET 10) nad `MeteoStanice.Api`. Slouží jako ukázka mimo diplomovou práci. Web čte data přes API a SignalR hub `/hubs/meteo`. Záznamy se spravují na stránce **Deník zásahů**.
+
+## Deník zásahů
+
+Na stránce `/denik` jsou všechny záznamy od nejnovějších. Lze hledat v textu, filtrovat podle činnosti a stanice, přidávat, upravovat i mazat záznamy. Výběr stanice zahrnuje i společné zápisy. Časy odpovídají nastavení `Web:TimeZone`. Bez konce se uloží bod v čase, volba **Zásah stále probíhá** ponechá konec otevřený. Smazání vyžaduje potvrzení.
+
+Pro správu deníku aktualizujte API i web. Běžné zápisy používají `X-Journal-Password` na `POST /api/annotations/journal` (pro otevřený konec `?ongoing=true`) a na `PUT` a `DELETE /api/annotations/journal/{id}?version=…`. Heslo nastavte v API pomocí `Journal:Password` v lokálním `appsettings.Local.json` nebo proměnné prostředí `Journal__Password`. Docker Compose přebírá `METEO_JOURNAL_PASSWORD` z prostředí nebo z lokálního souboru `.env`. Bez hesla je správa běžných zápisů vypnutá. Platí společný limit 10 pokusů za minutu. Používejte HTTPS a silné heslo.
+
+Vytvoření, změna i smazání referenční anomálie vyžadují administrátorský klíč API (`AdminApi__ApiKey`, hlavička `X-Admin-Key` na `/api/annotations`). Při úpravě i mazání web posílá čas poslední změny nebo vytvoření jako `version`. Při konfliktu obnovte seznam a zkontrolujte aktuální záznam.
 
 ## Deník zásahů ve Vyhodnocení
 
-Po výpočtu zapněte **Zobrazit deník zásahů**. Web načte z `GET /api/annotations` časově související záznamy pro vybrané stanice včetně společných záznamů. Číslované značky v grafech odpovídají seznamu pod hlavním grafem. Kliknutím na zápis přiblížíte čas zásahu. Při změně přiblížení se seznam přizpůsobí výřezu. **Obnovit deník** načte nové zápisy bez přepočtu detekcí.
-
-**Zapsat zásah** funguje i před spuštěním výpočtu. Po výběru detekované události formulář nabídne její čas a u jedné dotčené stanice i její kód. Bez konce se nový zásah uloží jako okamžik. Stávající zápisy s koncem `null` platí dál až do konce výřezu. Časy ve formuláři jsou místní podle `Web:TimeZone`.
-
-Zápis vyžaduje aktualizované API i web. API přijímá na `POST /api/annotations/journal` samostatné heslo v hlavičce `X-Journal-Password`. Vždy ukládá `IsAnomaly=false`, a to i u kategorie poruchy. Zápis tedy neovlivní detekce ani příznaky kvality. Úpravy, mazání a správa referenčních anotací zůstávají vyhrazené administrátorovi.
-
-Heslo nastavte pouze v API pomocí `Journal:Password` v lokálním `appsettings.Local.json` nebo proměnné prostředí `Journal__Password`. Docker Compose přebírá `METEO_JOURNAL_PASSWORD` z prostředí nebo z lokálního souboru `.env` vedle `docker-compose.yml`. Bez nastavení hesla je zápis vypnutý. Limit pro tento endpoint je 10 pokusů za minutu celkem. Heslo se přenáší při každém zápisu, proto používejte HTTPS a mimo důvěryhodnou místní síť zvolte silné heslo.
+Po výpočtu zapněte **Zobrazit deník zásahů**. Zde se záznamy pouze zobrazují. Číslované značky v obou grafech odpovídají seznamu pod hlavním grafem. Kolokaci označuje jen začátek a případný konec v zobrazeném období. Kliknutím na zápis přiblížíte čas zásahu. **Obnovit deník** načte zápisy bez přepočtu detekcí.
 
 ## Stránky
 
 | Stránka | Adresa | Co ukazuje |
+| Deník zásahů | `/denik` | Přehled a správa zápisů pro všechny stanice. |
 |---|---|---|
 | Monitoring | `/` | Karty aktivních stanic jako v Monitoru: PM1, PM2,5, PM4, PM10 se štítkem úrovně, teplota, vlhkost a tlak přepočtený na hladinu moře. Dále stav stanice (V POŘÁDKU / VAROVÁNÍ / CHYBA / NEMĚŘÍ) se seznamem problémů, čas posledního 10s vzorku a 10min průměru a napájení. |
 | Průběh měření | `/prubeh` | Grafy PM1–PM10, teploty, vlhkosti a tlaku za 1, 2, 8, 12 nebo 24 h. Vybrané stanice jsou v jednom grafu, u PM je vyznačený vrchol (maximum). Přímý odkaz na jednu stanici: `/prubeh?stanice=<kód>`. |

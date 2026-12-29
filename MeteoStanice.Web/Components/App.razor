@@ -19,6 +19,15 @@
     <script src="lib/chartjs/chart.umd.min.js"></script>
     <script src="lib/chartjs/chartjs-adapter-date-fns.bundle.min.js"></script>
     <script src="lib/chartjs/chartjs-plugin-annotation.min.js"></script>
+    <script>
+        function showJournalDialog(dialog) {
+            dialog.addEventListener('cancel', event => {
+                event.preventDefault();
+                if (!dialog.querySelector('fieldset').disabled) dialog.querySelector('button[type="button"]').click();
+            });
+            dialog.showModal();
+        }
+    </script>
     <script src="@Assets["_framework/blazor.web.js"]"></script>
 </body>
 

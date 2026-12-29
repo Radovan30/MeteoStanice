@@ -54,6 +54,9 @@ def inject(samples: pd.DataFrame, pm: pd.DataFrame, real_labels: pd.DataFrame, c
     level = test.median()  # typicka uroven stanice v testu (ug/m3)
     first, last = cut + pd.Timedelta("3h"), pm.index[-1] - pd.Timedelta("6h")
     out = samples.copy()
+    # Pandas 3 načítá čas z PostgreSQL v mikrosekundách. Náhodné zpoždění
+    # má nanosekundovou přesnost, kterou musí pojmout i cílový sloupec.
+    out["CreatedAt"] = out["CreatedAt"].dt.as_unit("ns")
     placed = []
     for kind in rng.permutation(list(TYPY)):
         duration = _duration(rng, kind)

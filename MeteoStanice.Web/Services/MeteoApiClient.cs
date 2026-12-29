@@ -9,7 +9,7 @@ using MeteoStanice.Contracts.Stations;
 namespace MeteoStanice.Web.Services;
 
 /// <summary>
-/// Klient REST API MeteoStanice.Api. Jediný zápis z webu je přidání poznámky do deníku.
+/// Klient REST API MeteoStanice.Api.
 /// </summary>
 public sealed class MeteoApiClient(HttpClient http)
 {
@@ -82,22 +82,39 @@ public sealed class MeteoApiClient(HttpClient http)
     public async Task<List<StationAnnotationDto>> GetJournalAsync(DateTimeOffset from, DateTimeOffset to, CancellationToken ct)
         => await http.GetFromJsonAsync<List<StationAnnotationDto>>($"api/annotations?from={Q(from)}&to={Q(to)}", ct) ?? [];
 
-    public async Task<string?> AddJournalEntryAsync(StationAnnotationRequest entry, string password, CancellationToken ct)
+    public async Task<List<StationAnnotationDto>> GetJournalAsync(CancellationToken ct)
+        => await http.GetFromJsonAsync<List<StationAnnotationDto>>("api/annotations", ct) ?? [];
+
+    public Task<string?> SaveJournalEntryAsync(StationAnnotationDto? original, StationAnnotationRequest entry,
+        string password, CancellationToken ct)
+        => WriteJournalAsync(original is null ? HttpMethod.Post : HttpMethod.Put, original, entry, password, ct);
+
+    public Task<string?> DeleteJournalEntryAsync(StationAnnotationDto original, string password, CancellationToken ct)
+        => WriteJournalAsync(HttpMethod.Delete, original, null, password, ct);
+
+    private async Task<string?> WriteJournalAsync(HttpMethod method, StationAnnotationDto? original,
+        StationAnnotationRequest? entry, string password, CancellationToken ct)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Post, "api/annotations/journal")
-        {
-            Content = JsonContent.Create(entry)
-        };
-        request.Headers.Add("X-Journal-Password", password);
+        bool admin = original?.IsAnomaly == true || entry?.IsAnomaly == true;
+        var path = admin ? "api/annotations" : "api/annotations/journal";
+        if (original is not null)
+            path += $"/{original.Id}?version={Q(original.UpdatedAt ?? original.CreatedAt)}";
+        else if (!admin && entry?.EndsAt is null)
+            path += "?ongoing=true";
+        using var request = new HttpRequestMessage(method, path);
+        if (entry is not null) request.Content = JsonContent.Create(entry);
+        request.Headers.Add(admin ? "X-Admin-Key" : "X-Journal-Password", password);
         using var response = await http.SendAsync(request, ct);
+        if (response.IsSuccessStatusCode) return null;
         return response.StatusCode switch
         {
-            System.Net.HttpStatusCode.Created => null,
-            System.Net.HttpStatusCode.Unauthorized => "Nesprávné heslo pro zápis do deníku.",
-            System.Net.HttpStatusCode.Forbidden => "Zápis je vypnutý. Na serveru chybí heslo pro deník.",
+            System.Net.HttpStatusCode.Unauthorized => admin ? "Nesprávný administrátorský klíč." : "Nesprávné heslo deníku.",
+            System.Net.HttpStatusCode.Forbidden => admin ? "Na serveru není nastaven administrátorský klíč."
+                : "Zápis není povolen. Obnovte deník a zkontrolujte nastavení hesla v API.",
+            System.Net.HttpStatusCode.Conflict => "Záznam se mezitím změnil. Zavřete formulář a obnovte deník.",
             System.Net.HttpStatusCode.TooManyRequests => "Příliš mnoho pokusů. Zkuste to za minutu.",
             System.Net.HttpStatusCode.BadRequest => "Zkontrolujte stanici, čas a název zásahu.",
-            System.Net.HttpStatusCode.NotFound => "Tato verze API nepodporuje zápis do deníku z webu.",
+            System.Net.HttpStatusCode.NotFound => "Záznam už neexistuje nebo server potřebuje aktualizovat API.",
             _ => "Zápis se nepodařilo potvrdit. Před opakováním zkontrolujte deník."
         };
     }

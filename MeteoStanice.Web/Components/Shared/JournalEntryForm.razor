@@ -1,19 +1,20 @@
 @implements IDisposable
 @inject TimeDisplay Times
 @inject MeteoApiClient Api
+@inject IJSRuntime JS
 
-<section class="journal-panel" aria-label="Deník zásahů">
-    <div class="journal-tools">
-        @ChildContent
-        <button type="button" class="btn btn-sm btn-outline-primary" @onclick="Toggle" disabled="@saving"
-                aria-expanded="@(open ? "true" : "false")">@(open ? "Zavřít formulář" : "+ Zapsat zásah")</button>
-    </div>
-    @if (open)
-    {
-        <form class="journal-form" method="post" @onsubmit="SaveAsync" @onsubmit:preventDefault>
-            <fieldset disabled="@saving">
-                <legend class="h6">Nový záznam v deníku</legend>
-                <p class="small text-muted">Zápis slouží jen jako poznámka. Časy zadávejte v místním čase stanic.</p>
+<dialog @ref="dialog" class="journal-dialog" aria-labelledby="entry-heading">
+    <form method="post" @onsubmit="SaveAsync" @onsubmit:preventDefault>
+        <fieldset disabled="@saving">
+            <legend id="entry-heading">@(Deleting ? "Smazat záznam?" : Original is null ? "Nový záznam" : "Upravit záznam")</legend>
+            @if (Deleting && Original is not null)
+            {
+                <p class="log-target"><strong>@Original.Title</strong><br />
+                    @Journal.Station(Original) · @Journal.Time(Times, Original.StartsAt, Original.EndsAt)</p>
+                <p>Smazání záznamu z deníku nelze vrátit. Naměřené hodnoty zůstanou zachovány.</p>
+            }
+            else
+            {
                 <div class="journal-fields">
                     <label>Stanice
                         <select required class="form-select form-select-sm" @bind="station">
@@ -27,9 +28,9 @@
                     </label>
                     <label>Činnost
                         <select class="form-select form-select-sm" @bind="category">
-                            @foreach (string categoryCode in AnnotationCategories.All)
+                            @foreach (var code in AnnotationCategories.All)
                             {
-                                <option value="@categoryCode">@Journal.Category(categoryCode)</option>
+                                <option value="@(code)">@Journal.Category(code)</option>
                             }
                         </select>
                     </label>
@@ -37,92 +38,137 @@
                         <input type="datetime-local" step="1" class="form-control form-control-sm" required @bind="start" />
                     </label>
                     <label>Konec (volitelný)
-                        <input type="datetime-local" step="1" class="form-control form-control-sm" @bind="end" />
+                        <input type="datetime-local" step="1" class="form-control form-control-sm" disabled="@ongoing" @bind="end" />
                     </label>
                 </div>
-                <div class="small text-muted mb-2">Bez konce se zásah zobrazí jako bod v čase.</div>
+                <label class="journal-toggle"><input type="checkbox" @bind="ongoing" /> Zásah stále probíhá</label>
+                <div class="small text-muted mb-2">Časy jsou místní. Bez konce a bez zaškrtnutí se uloží bod v čase.</div>
                 <label class="d-block mb-2">Název zásahu
                     <input class="form-control form-control-sm" required maxlength="160" placeholder="Např. výměna senzoru SPS30" @bind="title" @bind:event="oninput" />
                 </label>
-                <label class="d-block mb-2">Poznámka (volitelná)
-                    <textarea class="form-control form-control-sm" maxlength="2000" rows="2" @bind="description" @bind:event="oninput"></textarea>
+                <label class="d-block mb-2">Poznámka
+                    <textarea class="form-control form-control-sm" maxlength="2000" rows="3" @bind="description" @bind:event="oninput"></textarea>
                 </label>
-                <div class="journal-tools align-items-end">
-                    <label>Heslo pro zápis
-                        <input @key="attempt" type="password" class="form-control form-control-sm" required maxlength="128"
-                               autocomplete="off" @oninput="e => password = e.Value?.ToString() ?? string.Empty" />
+                <div class="journal-fields">
+                    <label>Dotčené veličiny
+                        <input class="form-control form-control-sm" maxlength="200" placeholder="Např. Pm25,Pm10" @bind="channels" @bind:event="oninput" />
                     </label>
-                    <button class="btn btn-sm btn-primary" type="submit">@(saving ? "Ukládám…" : "Uložit záznam")</button>
-                    <button class="btn btn-sm btn-link" type="button" @onclick="Toggle">Zrušit</button>
+                    <label>Autor
+                        <input class="form-control form-control-sm" maxlength="80" @bind="author" @bind:event="oninput" />
+                    </label>
                 </div>
-                @if (error is not null)
-                {
-                    <div class="text-danger mt-2" role="alert">@error</div>
-                }
-            </fieldset>
-        </form>
-    }
-</section>
+                <label class="journal-toggle mt-2"><input type="checkbox" @bind="anomaly" @bind:after="ClearSecret" /> Referenční anomálie</label>
+            }
+            @if (Admin)
+            {
+                <p class="small text-danger mt-2">Změna referenční anomálie může ovlivnit výsledky vyhodnocení. Vyžaduje administrátorský klíč.</p>
+            }
+            <div class="journal-tools align-items-end mt-3">
+                <label>@(Admin ? "Administrátorský klíč" : "Heslo deníku")
+                    <input @key="attempt" type="password" class="form-control form-control-sm" required maxlength="256"
+                           autocomplete="off" @oninput="e => password = e.Value?.ToString() ?? string.Empty" />
+                </label>
+                <button class="btn btn-sm btn-outline-secondary" type="button" @onclick="Cancel">Zrušit</button>
+                <button class="btn btn-sm @(Deleting ? "btn-danger" : "btn-primary")" type="submit">
+                    @(saving ? "Odesílám…" : Deleting ? "Potvrdit smazání" : Original is null ? "Uložit záznam" : "Uložit změny")
+                </button>
+            </div>
+            @if (error is not null)
+            {
+                <div class="text-danger mt-2" role="alert">@error</div>
+            }
+        </fieldset>
+    </form>
+</dialog>
 
 @code {
-    [Parameter] public RenderFragment? ChildContent { get; set; }
     [Parameter, EditorRequired] public IReadOnlyList<StationDto> Stations { get; set; } = [];
-    [Parameter] public string? DefaultStation { get; set; }
-    [Parameter] public AnalysisEventDto? Selection { get; set; }
-    [Parameter] public EventCallback<StationAnnotationRequest> Saved { get; set; }
+    [Parameter] public StationAnnotationDto? Original { get; set; }
+    [Parameter] public bool Deleting { get; set; }
+    [Parameter] public EventCallback Cancelled { get; set; }
+    [Parameter] public EventCallback Saved { get; set; }
 
     private readonly CancellationTokenSource lifetime = new();
-    private bool open, saving;
+    private ElementReference dialog;
+    private bool saving, ongoing, anomaly;
+    private bool Admin => anomaly || Original?.IsAnomaly == true;
     private int attempt;
-    private string station = "", category = "", title = "", description = "", password = "";
+    private string station = "", category = AnnotationCategories.Maintenance, title = "", description = "", password = "", channels = "", author = "";
     private string? error;
     private DateTime? start, end;
 
-    private void Toggle()
+    protected override void OnInitialized()
     {
-        if (saving) return;
-        open = !open;
-        password = title = description = "";
-        error = null;
-        if (!open) return;
-        var code = Selection?.Stations.Count == 1 ? Selection.Stations[0] : DefaultStation;
-        station = Stations.FirstOrDefault(s => s.StationCode == code)?.StationGuid.ToString() ?? "";
-        category = AnnotationCategories.Maintenance;
-        start = Selection is null ? Times.NowLocal() : Times.ToLocal(Selection.From).DateTime;
-        end = Selection is null ? null : Times.ToLocal(Selection.To).DateTime;
+        if (Original is null)
+        {
+            start = Times.NowLocal();
+            return;
+        }
+        station = Original.StationGuid?.ToString() ?? "all";
+        category = Original.Category;
+        title = Original.Title;
+        description = Original.Description;
+        channels = Original.AffectedChannels;
+        author = Original.Author;
+        anomaly = Original.IsAnomaly;
+        ongoing = Original.EndsAt is null;
+        start = Times.ToLocal(Original.StartsAt).DateTime;
+        end = Original.EndsAt is { } to && to != Original.StartsAt ? Times.ToLocal(to).DateTime : null;
     }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender) await JS.InvokeVoidAsync("showJournalDialog", dialog);
+    }
+
+    private Task Cancel() => saving ? Task.CompletedTask : Cancelled.InvokeAsync();
+
+    private void ClearSecret()
+    {
+        password = "";
+        attempt++;
+        error = null;
+    }
+
+    private DateTimeOffset ToInstant(DateTime local, DateTimeOffset? previous) =>
+        previous is { } value && Times.ToLocal(value).DateTime == local ? value : Times.FromLocal(local);
 
     private async Task SaveAsync()
     {
-        if (saving || !open) return;
-        if (station.Length == 0) { error = "Vyberte stanici."; return; }
-        if (start is null) { error = "Vyplňte začátek zásahu."; return; }
-        if (string.IsNullOrWhiteSpace(title)) { error = "Vyplňte název zásahu."; return; }
-        if (password.Length == 0) { error = "Vyplňte heslo pro zápis."; return; }
-        var from = Times.FromLocal(start.Value);
-        var to = end is null ? from : Times.FromLocal(end.Value);
-        if (to < from || Times.ToLocal(from).DateTime != start || (end.HasValue && Times.ToLocal(to).DateTime != end))
+        if (saving) return;
+        if (password.Length == 0) { error = Admin ? "Vyplňte administrátorský klíč." : "Vyplňte heslo deníku."; return; }
+        StationAnnotationRequest? entry = null;
+        if (!Deleting)
         {
-            error = "Zkontrolujte místní čas. Konec nesmí být před začátkem zásahu.";
-            return;
+            if (station.Length == 0) { error = "Vyberte stanici."; return; }
+            if (start is null) { error = "Vyplňte začátek zásahu."; return; }
+            if (string.IsNullOrWhiteSpace(title)) { error = "Vyplňte název zásahu."; return; }
+            var from = ToInstant(start.Value, Original?.StartsAt);
+            DateTimeOffset? to = ongoing ? null : end is null ? from : ToInstant(end.Value, Original?.EndsAt);
+            if (to < from || Times.ToLocal(from).DateTime != start || (!ongoing && end.HasValue && Times.ToLocal(to!.Value).DateTime != end))
+            {
+                error = "Zkontrolujte místní čas. Konec nesmí být před začátkem zásahu.";
+                return;
+            }
+            entry = new StationAnnotationRequest
+            {
+                StationGuid = station == "all" ? null : Guid.Parse(station),
+                StartsAt = from, EndsAt = to, Category = category, Title = title.Trim(),
+                Description = description.Trim(), IsAnomaly = anomaly, Author = author.Trim(), AffectedChannels = channels.Trim()
+            };
         }
-        var entry = new StationAnnotationRequest
-        {
-            StationGuid = station == "all" ? null : Guid.Parse(station),
-            StartsAt = from, EndsAt = to, Category = category,
-            Title = title.Trim(), Description = description.Trim(), IsAnomaly = false
-        };
         saving = true;
-        error = null;
         var ct = lifetime.Token;
         try
         {
-            error = await Api.AddJournalEntryAsync(entry, password, ct);
+            error = Deleting
+                ? await Api.DeleteJournalEntryAsync(Original!, password, ct)
+                : await Api.SaveJournalEntryAsync(Original, entry!, password, ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
         catch (Exception)
         {
-            error = "Zápis se nepodařilo potvrdit. Před opakováním zkontrolujte deník.";
+            error = "Změnu se nepodařilo potvrdit. Před opakováním zkontrolujte deník.";
         }
         finally
         {
@@ -130,11 +176,7 @@
             attempt++;
             saving = false;
         }
-        if (error is null && !ct.IsCancellationRequested)
-        {
-            open = false;
-            await Saved.InvokeAsync(entry);
-        }
+        if (error is null && !ct.IsCancellationRequested) await Saved.InvokeAsync();
     }
 
     public void Dispose()

@@ -1,0 +1,171 @@
+@page "/denik"
+@implements IDisposable
+@inject MeteoApiClient Api
+@inject TimeDisplay Times
+
+<PageTitle>Deník zásahů – Meteo stanice</PageTitle>
+
+<div class="page-head">
+    <h1>Deník zásahů</h1>
+    <div class="journal-tools">
+        <button class="btn btn-sm btn-outline-secondary" disabled="@loading" @onclick="ReloadAsync">Obnovit</button>
+        <button class="btn btn-sm btn-primary" disabled="@(loading || !loaded)" @onclick="() => Open(null)">+ Přidat záznam</button>
+    </div>
+</div>
+
+@if (error is not null)
+{
+    <div class="alert alert-warning" role="alert">@error</div>
+}
+@if (notice is not null)
+{
+    <div class="alert alert-success py-2" role="status">@notice</div>
+}
+@if (loading)
+{
+    <p role="status">Načítám deník…</p>
+}
+else if (loaded)
+{
+    var rows = Filtered().ToList();
+    <div class="log-filters">
+        <label>Hledat
+            <input type="search" class="form-control form-control-sm" placeholder="Název, poznámka, autor…" @bind="search" @bind:event="oninput" />
+        </label>
+        <label>Stanice
+            <select class="form-select form-select-sm" @bind="station">
+                <option value="">Všechny záznamy</option>
+                <option value="all">Jen společné záznamy</option>
+                @foreach (var s in stations)
+                {
+                    <option value="@s.StationGuid">@s.StationCode</option>
+                }
+            </select>
+        </label>
+        <label>Činnost
+            <select class="form-select form-select-sm" @bind="category">
+                <option value="">Všechny činnosti</option>
+                @foreach (var code in entries.Select(a => a.Category).Distinct().OrderBy(Journal.Category))
+                {
+                    <option value="@(code)">@Journal.Category(code)</option>
+                }
+            </select>
+        </label>
+        <button class="btn btn-sm btn-link" @onclick="ClearFilters" disabled="@(search == "" && station == "" && category == "")">Zrušit filtry</button>
+    </div>
+    <p class="live-info" role="status">
+        <span>Zobrazeno @rows.Count z @entries.Count</span>
+        @if (station is not ("" or "all")) { <span>Včetně společných záznamů</span> }
+        <span>Od nejnovějších · místní čas stanic</span>
+    </p>
+    @if (rows.Count == 0)
+    {
+        <p>@(entries.Count == 0 ? "Deník je zatím prázdný." : "Zadaným filtrům neodpovídá žádný záznam.")</p>
+    }
+    else
+    {
+        <section class="log-list" aria-label="Záznamy deníku">
+            @foreach (var a in rows)
+            {
+                <article class="log-record" @key="a.Id">
+                    <div class="log-when">
+                        <strong>@Journal.Station(a)</strong>
+                        <span>@Journal.Time(Times, a.StartsAt, a.EndsAt)</span>
+                        @if (a.Author.Length > 0) { <span>Autor · @a.Author</span> }
+                    </div>
+                    <div class="log-content">
+                        <div class="log-tags">
+                            <span>@Journal.Category(a.Category)</span>
+                            @if (a.IsAnomaly) { <span class="log-reference">Referenční anomálie</span> }
+                            @if (a.EndsAt is null) { <span>Probíhá</span> }
+                        </div>
+                        <h2>@a.Title</h2>
+                        @if (a.Description.Length > 0) { <p>@a.Description</p> }
+                        @if (a.AffectedChannels.Length > 0) { <small>Veličiny: @a.AffectedChannels</small> }
+                    </div>
+                    <div class="log-actions">
+                        <button class="btn btn-outline-primary btn-sm" @onclick="() => Open(a)">Upravit</button>
+                        <button class="btn btn-outline-danger btn-sm" @onclick="() => Open(a, true)">Smazat</button>
+                    </div>
+                </article>
+            }
+        </section>
+    }
+}
+
+@if (editing)
+{
+    <JournalEntryForm Stations="stations" Original="original" Deleting="deleting" Cancelled="Close" Saved="AfterSaveAsync" />
+}
+
+@code {
+    private List<StationDto> stations = [];
+    private List<StationAnnotationDto> entries = [];
+    private readonly CancellationTokenSource lifetime = new();
+    private StationAnnotationDto? original;
+    private bool loading, loaded, editing, deleting;
+    private string? error, notice;
+    private string search = "", station = "", category = "";
+
+    protected override Task OnInitializedAsync() => ReloadAsync();
+
+    private async Task ReloadAsync()
+    {
+        if (loading) return;
+        loading = true;
+        error = notice = null;
+        var ct = lifetime.Token;
+        try
+        {
+            var stationTask = Api.GetStationsAsync(ct);
+            var entryTask = Api.GetJournalAsync(ct);
+            await Task.WhenAll(stationTask, entryTask);
+            stations = await stationTask;
+            entries = (await entryTask).OrderByDescending(a => a.StartsAt).ThenByDescending(a => a.CreatedAt).ToList();
+            loaded = true;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception)
+        {
+            loaded = false;
+            error = "Deník se nepodařilo načíst. Zkontrolujte připojení k API a zkuste Obnovit.";
+        }
+        finally { loading = false; }
+    }
+
+    private IEnumerable<StationAnnotationDto> Filtered()
+    {
+        var term = search.Trim();
+        return entries.Where(a =>
+            (station == "" || a.StationGuid is null || station == a.StationGuid.ToString())
+            && (category == "" || category == a.Category)
+            && (term == "" || new[] { a.Title, a.Description, a.Author, a.AffectedChannels, Journal.Station(a), Journal.Category(a.Category) }
+                .Any(value => value.Contains(term, StringComparison.CurrentCultureIgnoreCase))));
+    }
+
+    private void ClearFilters() => search = station = category = "";
+
+    private void Open(StationAnnotationDto? entry, bool remove = false)
+    {
+        original = entry;
+        deleting = remove;
+        notice = null;
+        editing = true;
+    }
+
+    private void Close() => editing = false;
+
+    private async Task AfterSaveAsync()
+    {
+        var message = deleting ? "Záznam byl smazán." : original is null ? "Záznam byl přidán." : "Změny byly uloženy.";
+        Close();
+        await ReloadAsync();
+        notice = message;
+    }
+
+    public void Dispose()
+    {
+        lifetime.Cancel();
+        lifetime.Dispose();
+    }
+}

@@ -11,6 +11,7 @@ from detekce.d2_hampel import hampel_sensitivity
 from detekce.d5_cusum import drift_onsets
 from detekce.d6_isolation_forest import partition
 from detekce.d7_vypadky import d7_gaps
+from detekce.semisynteza import inject, verify
 
 
 class EvaluationTests(unittest.TestCase):
@@ -86,6 +87,16 @@ class EvaluationTests(unittest.TestCase):
         self.assertEqual((parts == "odstup").sum(), 18)
         self.assertEqual(index[parts == "test"].min(), index[60])
         self.assertEqual(index[parts == "trenink"].max(), index[41])
+
+    def test_injected_delay_accepts_microsecond_export(self):
+        times = pd.date_range(self.t[0], periods=10 * 8640, freq="10s").as_unit("us")
+        samples = pd.DataFrame(dict(StationCode="A", MeasuredAt=times, CreatedAt=times,
+                                    Pm25=20.0, Pm1=15.0))
+        pm = pd.DataFrame({"A": 20.0}, index=times)
+        changed, labels = inject(samples, pm, pd.DataFrame(), times[0], 1)
+        checks = verify(samples, changed, labels)
+        self.assertTrue(checks.loc[checks.typ == "zpozdeni", "ok"].item())
+        self.assertTrue(samples.CreatedAt.equals(samples.MeasuredAt))
 
     def test_annotations_by_domain(self):
         samples = pd.DataFrame(dict(StationCode=["A", "B"], StationId=["a","b"],

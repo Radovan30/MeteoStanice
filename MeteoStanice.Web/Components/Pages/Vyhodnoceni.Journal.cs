@@ -1,4 +1,3 @@
-using MeteoStanice.Contracts.Annotations;
 using MeteoStanice.Web.Components.Charts;
 using MeteoStanice.Web.Services;
 
@@ -7,9 +6,9 @@ namespace MeteoStanice.Web.Components.Pages;
 public partial class Vyhodnoceni
 {
     private bool showJournal, journalLoading;
-    private string? journalError, journalNotice;
-    private Guid? focusedEntry;
-    private List<StationAnnotationDto> journal = [], visibleJournal = [];
+    private string? journalError;
+    private (Guid, DateTimeOffset)? focusedEntry;
+    private List<Journal.ChartEntry> journal = [], visibleJournal = [];
     private CancellationTokenSource? journalCts;
 
     private void ResetJournal()
@@ -40,8 +39,9 @@ public partial class Vyhodnoceni
             request.Token.ThrowIfCancellationRequested();
             journal = entries
                 .Where(a => a.StationGuid is null || targets.Contains(a.StationGuid.Value))
-                .Where(a => Journal.Overlaps(a, bounds.From, bounds.To))
-                .OrderBy(a => a.StartsAt).ThenBy(a => a.Id).ToList();
+                .SelectMany(Journal.ForChart)
+                .Where(a => a.Overlaps(bounds.From, bounds.To))
+                .OrderBy(a => a.StartsAt).ThenBy(a => a.Source.Id).ToList();
             BuildCharts();
         }
         catch (OperationCanceledException) when (request.IsCancellationRequested) { }
@@ -59,40 +59,10 @@ public partial class Vyhodnoceni
         }
     }
 
-    private async Task JournalSavedAsync(StationAnnotationRequest entry)
-    {
-        journalNotice = "Záznam byl uložen do deníku.";
-        if (result is null) return;
-        if ((entry.StationGuid.HasValue && !chartStations.Any(s => s.StationGuid == entry.StationGuid))
-            || entry.StartsAt >= Bounds.To || entry.EndsAt < Bounds.From)
-        {
-            journalNotice += " Je mimo vyhodnocené období nebo výběr stanic.";
-            return;
-        }
-        if (!showJournal)
-        {
-            journalNotice += " Pro zobrazení v grafu zapněte deník zásahů.";
-            return;
-        }
-        if (zoom is { } range && (entry.StartsAt >= range.To || entry.EndsAt < range.From))
-            journalNotice += " Je mimo aktuální přiblížení grafu.";
-        await RefreshJournalAsync();
-    }
-
-    private string JournalTime(StationAnnotationDto entry)
-    {
-        var start = Times.ToLocal(entry.StartsAt);
-        string text = start.ToString("d. M. yyyy HH:mm:ss", Measures.Czech);
-        if (entry.EndsAt is null) return text + " – dosud";
-        if (entry.EndsAt == entry.StartsAt) return text;
-        var end = Times.ToLocal(entry.EndsAt.Value);
-        return text + " – " + end.ToString(start.Date == end.Date ? "HH:mm:ss" : "d. M. yyyy HH:mm:ss", Measures.Czech);
-    }
-
-    private async Task FocusEntryAsync(StationAnnotationDto entry)
+    private async Task FocusEntryAsync(Journal.ChartEntry entry)
     {
         if (result is null) return;
-        focusedEntry = entry.Id;
+        focusedEntry = entry.Key;
         selectedEvent = null;
         var from = entry.StartsAt < Bounds.From ? Bounds.From : entry.StartsAt;
         var to = entry.EndsAt is { } end && end < Bounds.To ? end : Bounds.To;

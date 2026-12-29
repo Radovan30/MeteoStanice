@@ -247,10 +247,9 @@
 
 }
 
-<JournalEntryForm Stations="stations" Selection="selectedEvent" Saved="JournalSavedAsync"
-                  DefaultStation="@(selected.Count == 1 ? selected.First() : null)">
-    @if (result is not null)
-    {
+@if (result is not null)
+{
+    <div class="journal-panel journal-tools">
         <label class="journal-toggle">
             <input type="checkbox" @bind="showJournal" @bind:after="RefreshJournalAsync" />
             Zobrazit deník zásahů
@@ -261,15 +260,7 @@
                 @(journalLoading ? "Načítám…" : "Obnovit deník")
             </button>
         }
-    }
-    else
-    {
-        <b>Deník zásahů</b>
-    }
-</JournalEntryForm>
-@if (journalNotice is not null)
-{
-    <p class="small text-success mb-2" role="status">@journalNotice</p>
+    </div>
 }
 @if (journalError is not null)
 {
@@ -311,13 +302,13 @@
                     @for (int i = 0; i < visibleJournal.Count; i++)
                     {
                         var entry = visibleJournal[i];
-                        <button type="button" class="journal-row @(entry.Id == focusedEntry ? "focused" : "")"
-                                @key="entry.Id" @onclick="() => FocusEntryAsync(entry)" title="Přiblížit v grafu">
+                        <button type="button" class="journal-row @(entry.Key == focusedEntry ? "focused" : "")"
+                                @key="entry.Key" @onclick="() => FocusEntryAsync(entry)" title="Přiblížit v grafu">
                             <span class="journal-index">#@(i + 1)</span>
-                            <span>@JournalTime(entry)<small>@Journal.Station(entry)</small></span>
-                            <span><b>@entry.Title</b> · @Journal.Category(entry.Category)
-                                @if (entry.Description.Length > 0) { <small>@entry.Description</small> }
-                                @if (entry.AffectedChannels.Length > 0) { <small>Veličiny: @entry.AffectedChannels</small> }
+                            <span>@Journal.Time(Times, entry.StartsAt, entry.EndsAt)<small>@Journal.Station(entry.Source)</small></span>
+                            <span><b>@entry.Title</b> · @Journal.Category(entry.Source.Category)
+                                @if (entry.Source.Description.Length > 0) { <small>@entry.Source.Description</small> }
+                                @if (entry.Source.AffectedChannels.Length > 0) { <small>Veličiny: @entry.Source.AffectedChannels</small> }
                             </span>
                         </button>
                     }
@@ -658,7 +649,6 @@
         CancelRun();
         CancelDetail();
         ResetJournal();
-        journalNotice = null;
         overview = data = ChartData.Empty;
         using var request = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         cts = request;
@@ -793,10 +783,10 @@
         ChartRange visible = zoom ?? Bounds;
         long xMin = visible.From.ToUnixTimeMilliseconds();
         long xMax = visible.To.ToUnixTimeMilliseconds();
-        visibleJournal = journal.Where(a => Journal.Overlaps(a, visible.From, visible.To)).ToList();
+        visibleJournal = journal.Where(a => a.Overlaps(visible.From, visible.To)).ToList();
         var marks = visibleJournal.Select((entry, index) => new JournalMark(
             entry.StartsAt.ToUnixTimeMilliseconds(), entry.EndsAt?.ToUnixTimeMilliseconds(),
-            $"#{index + 1} {Journal.Station(entry)} · {entry.Title}", entry.Id == focusedEntry)).ToList();
+            $"#{index + 1} {Journal.Station(entry.Source)} · {entry.Title}", entry.Key == focusedEntry)).ToList();
 
         List<ChartSeries> series = [];
         if (data.Raw)
