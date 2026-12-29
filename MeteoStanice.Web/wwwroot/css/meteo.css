@@ -66,15 +66,51 @@ body { color: #18304a; font-family: "Segoe UI", system-ui, sans-serif; }
 .chart-grid[aria-busy="true"] { opacity: .55; pointer-events: none; }
 .chart-box { padding: .7rem .8rem; margin-bottom: .5rem; }
 .chart-grid .chart-box { margin-bottom: 0; }
-.chart-title { font-size: .85rem; font-weight: 600; color: #333; margin-bottom: .2rem; }
+.chart-box { scroll-margin-top: 1rem; }
+.chart-head, .chart-actions { display: flex; align-items: center; }
+.chart-head { flex-wrap: wrap; gap: .35rem .7rem; justify-content: space-between; margin-bottom: .4rem; }
+.chart-title { font-size: .88rem; font-weight: 650; color: #183757; }
+.chart-actions { gap: .18rem; }
+.chart-actions button { min-width: 1.85rem; height: 1.85rem; padding: 0 .28rem; display: grid; place-items: center; font: 500 1.2rem/1 system-ui; color: #204970; border: 1px solid #d5e0ec; background: #f7fafe; border-radius: .4rem; }
+.chart-actions button:hover:not(:disabled) { color: #114f98; background: #e2efff; border-color: #9dc1ea; }
+.chart-actions button:disabled { opacity: .46; }
+.chart-actions .chart-reset { font-size: .76rem; padding-inline: .5rem; }
+.chart-actions .chart-expand { margin-left: .18rem; }
+.chart-box.chart-expanded { position: fixed; inset: .6rem; z-index: 1060; display: flex; flex-direction: column; margin: 0; box-shadow: 0 0 0 100vmax #10243db3; }
+body:has(.chart-expanded) { overflow: hidden; }
+.chart-expanded .chart-canvas { flex: 1 1 0; min-height: 0; }
+.chart-expanded .chart-title { font-size: 1rem; }
 .chart-canvas { position: relative; width: 100%; min-width: 0; }
-.chart-canvas canvas { max-width: 100%; }
+.chart-canvas canvas { max-width: 100%; touch-action: pan-y; cursor: crosshair; }
+.chart-brush { position: absolute; pointer-events: none; background: #247ac623; border-inline: 1px solid #247ac6; }
+.chart-hint { font-size: .82rem; color: #546c84; margin: .25rem 0 .65rem; }
+.chart-selection { font-size: .85rem; color: #154d81; font-weight: 600; }
 .table-responsive { background: white; }
 .chart-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; margin: .5rem 0 .3rem; font-size: .85rem; }
 
 /* Vyhodnoceni */
 .eval-form { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: flex-start; margin-bottom: .75rem; }
 .eval-form .station-toggles { margin-bottom: 0; }
+
+/* Deník je nezávislá vrstva nad vyhodnocením. */
+.journal-panel, .journal-log { margin: .8rem 0; font-size: .9rem; }
+.journal-tools, .journal-toggle { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem 1rem; }
+.journal-toggle { font-weight: 600; color: #00675f; cursor: pointer; gap: .45rem; }
+.journal-toggle input { width: 1.05rem; height: 1.05rem; accent-color: #00766f; }
+.journal-form, .journal-log { padding: .8rem 1rem; background: #f4faf9; border: 1px solid #c1e1dc; border-radius: .6rem; }
+.journal-form { margin-top: .6rem; }
+.journal-form label { font-size: .85rem; font-weight: 600; }
+.journal-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: .75rem; margin-bottom: .35rem; }
+.journal-heading { color: #00675f; font-weight: 650; }
+.journal-rows { max-height: 15rem; overflow: auto; margin-top: .4rem; }
+.journal-row { width: 100%; display: grid; grid-template-columns: auto minmax(12rem, 27%) 1fr; gap: .3rem .8rem; align-items: baseline; padding: .55rem .35rem; border: 0; border-top: 1px solid #cee4e1; background: none; text-align: left; color: inherit; overflow-wrap: anywhere; }
+.journal-row:hover, .journal-row.focused { background: #dff2ef; }
+.journal-index { padding: .05rem .3rem; background: #00675f; color: white; font-size: .77rem; border-radius: .3rem; }
+.journal-row small { display: block; color: #445e68; white-space: pre-wrap; }
+@media (max-width: 650px) {
+    .journal-row { grid-template-columns: auto 1fr; }
+    .journal-row span:last-child { grid-column: 2; }
+}
 .eval-meta { display: flex; flex-wrap: wrap; gap: .25rem 1.5rem; font-size: .85rem; margin-bottom: .25rem; }
 .eval-notes { font-size: .8rem; color: #6d4c00; background: #fff8e1; border: 1px solid #ffe082; border-radius: .3rem; padding: .4rem .5rem .4rem 1.5rem; }
 .summary-table { font-size: .82rem; }

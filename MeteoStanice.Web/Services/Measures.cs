@@ -1,4 +1,5 @@
 using System.Globalization;
+using MeteoStanice.Contracts.Analysis;
 using MeteoStanice.Contracts.Measurements;
 using MeteoStanice.Contracts.Samples;
 
@@ -67,6 +68,19 @@ public static class Measures
 
     public static string Format(double? value, int decimals)
         => value is { } v && !double.IsNaN(v) ? v.ToString("N" + decimals, Czech) : "–";
+
+    public static string FormatCompleteness(StationAnalysisSummaryDto row)
+    {
+        if (row.ExpectedSamples <= 0) return "–";
+
+        // API už procenta zaokrouhluje na dvě místa. O úplnosti rozhodují počty vzorků.
+        if (row.CompletenessPercent == 100 && row.ReceivedSamples != row.ExpectedSamples)
+        {
+            return row.ReceivedSamples < row.ExpectedSamples ? "< 100,00 %" : "> 100,00 %";
+        }
+
+        return Format(row.CompletenessPercent, 2) + " %";
+    }
 
     /// <summary>Cislo pro SVG a CSS (vzdy s teckou).</summary>
     public static string Inv(double value) => value.ToString("0.###", CultureInfo.InvariantCulture);

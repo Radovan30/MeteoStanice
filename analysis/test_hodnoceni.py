@@ -7,6 +7,7 @@ import pandas as pd
 from detekce.hodnoceni import score, evaluate, relevant
 from detekce.data import reference_labels
 from detekce.experiment import to_segments
+from detekce.d2_hampel import hampel_sensitivity
 from detekce.d5_cusum import drift_onsets
 from detekce.d6_isolation_forest import partition
 from detekce.d7_vypadky import d7_gaps
@@ -50,6 +51,24 @@ class EvaluationTests(unittest.TestCase):
         result = to_segments({"D7 výpadek": pm > 0}, pm, d7_gaps(samples))
         self.assertEqual(len(result), 3)
         self.assertEqual(result.max_hodnota.dropna().tolist(), [400])
+
+    def test_hampel_preserves_same_day_events_and_counts_each_once(self):
+        t = pd.date_range(self.t[0], periods=500, freq="10s")
+        pm = pd.DataFrame(10.0, index=t, columns=["A", "B"])
+        pm.loc[t[[100, 120]], "A"] = 100.0
+        pm.loc[t[200], "B"] = 100.0
+        labels = pd.DataFrame([
+            dict(stanice="A", typ="podpeti_napajeni", od=t[100], do=t[120]),
+            dict(stanice="B", typ="podpeti_napajeni", od=t[100], do=t[120]),
+            dict(stanice="A", typ="podpeti_napajeni", od=t[490], do=t[491]),
+            dict(stanice="B", typ="porucha", od=t[200], do=t[200]),
+        ])
+        result = hampel_sensitivity(pm, labels, len(t) * 10 / 86400)
+        self.assertEqual(len(result), 15)
+        self.assertTrue(result.podpeti_celkem.eq(3).all())
+        self.assertTrue(result.podpeti_zachyceno.eq(1).all())
+        hits = result.filter(regex="^zachyceno_")
+        self.assertEqual(hits.values.tolist(), [[True, False, False, True]] * 15)
 
     def test_d5_standing_alarm_not_new(self):
         hourly = pd.date_range(self.t[0], periods=5, freq="h")

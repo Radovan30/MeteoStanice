@@ -50,10 +50,21 @@ else
     {
         <p class="empty-selection">Vyberte stanici pro zobrazení grafů.</p>
     }
+    else if (charts.Count > 0)
+    {
+        <div class="chart-hint">
+            Tažením vyberte úsek, tlačítky + a − nebo Ctrl a kolečkem změňte přiblížení všech grafů.
+            @if (zoom is { } range)
+            {
+                <span class="chart-selection">@Times.Full(range.From) – @Times.Full(range.To) · živá obnova pozastavena</span>
+            }
+        </div>
+    }
     <div class="chart-grid" aria-busy="@(loading ? "true" : "false")">
         @foreach (var chart in charts)
         {
-            <TimeChart @key="chart.Quantity.Code" Spec="chart.Spec" Title="@($"{chart.Quantity.Label} [{chart.Quantity.Unit}]")" Height="200" />
+            <TimeChart @key="chart.Quantity.Code" Spec="chart.Spec" Title="@($"{chart.Quantity.Label} [{chart.Quantity.Unit}]")"
+                       Height="200" Bounds="bounds" RangeChanged="ChangeRangeAsync" />
         }
     </div>
 
@@ -80,12 +91,14 @@ else
     private bool loading;
     private string? error;
     private DateTimeOffset? loadedAt;
+    private ChartRange bounds;
+    private ChartRange? zoom;
     private CancellationTokenSource? loadCts;
     private bool disposed;
 
     private WebOptions Settings => SettingsOptions.Value;
 
-    private int WindowSeconds => SeriesBuilder.WindowSeconds(TimeSpan.FromHours(hours), 360);
+    private int WindowSeconds => SeriesBuilder.WindowSeconds(zoom?.Duration ?? TimeSpan.FromHours(hours), 360);
 
     private string WindowText => WindowSeconds < 60 ? $"{WindowSeconds} s" : $"{WindowSeconds / 60.0:0.#} min";
 
@@ -121,13 +134,23 @@ else
     private async Task SetHours(int value)
     {
         hours = value;
+        zoom = null;
         await ReloadAsync();
+    }
+
+    private Task ChangeRangeAsync(ChartRange range)
+    {
+        if (loading || disposed) return Task.CompletedTask;
+        zoom = range == bounds ? null : range;
+        if (zoom is null) return ReloadAsync();
+        RebuildCurrent();
+        return Task.CompletedTask;
     }
 
     /// <summary>Automaticka obnova po novych datech, nejvyse jednou za delku okna (min. 30 s).</summary>
     private void OnLiveChanged() => _ = InvokeAsync(async () =>
     {
-        if (disposed || loading || (stations.Count > 0 && selected.Count == 0)
+        if (disposed || loading || zoom is not null || (stations.Count > 0 && selected.Count == 0)
             || (loadedAt is { } at && DateTimeOffset.UtcNow - at < TimeSpan.FromSeconds(Math.Max(30, WindowSeconds))))
         {
             return;
@@ -151,7 +174,9 @@ else
         error = null;
         StateHasChanged();
 
-        DateTimeOffset to = DateTimeOffset.UtcNow;
+        DateTimeOffset to = zoom is null
+            ? DateTimeOffset.FromUnixTimeMilliseconds(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())
+            : bounds.To;
         DateTimeOffset from = to.AddHours(-hours);
         try
         {
@@ -162,6 +187,7 @@ else
                 samples.Clear();
                 charts.Clear();
                 loadedAt = null;
+                zoom = null;
                 return;
             }
 
@@ -174,8 +200,9 @@ else
             }
 
             samples = next;
+            bounds = new(from, to);
             loadedAt = to;
-            Rebuild(from, to);
+            Rebuild();
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -186,6 +213,7 @@ else
             if (!ct.IsCancellationRequested)
             {
                 loadedAt = null;
+                zoom = null;
                 charts.Clear();
                 error = $"Nelze načíst data z API ({ex.Message}).";
             }
@@ -206,14 +234,15 @@ else
 
     private void RebuildCurrent()
     {
-        if (!loading && loadedAt is { } to)
+        if (!loading && loadedAt is not null)
         {
-            Rebuild(to.AddHours(-hours), to);
+            Rebuild();
         }
     }
 
-    private void Rebuild(DateTimeOffset from, DateTimeOffset to)
+    private void Rebuild()
     {
+        ChartRange visible = zoom ?? bounds;
         int window = WindowSeconds;
         List<(Quantity, ChartSpec)> result = [];
         foreach (Quantity quantity in SeriesBuilder.Quantities(Settings.PollutantsOrDefault()))
@@ -227,7 +256,7 @@ else
                     continue;
                 }
 
-                IEnumerable<(DateTimeOffset, double?)> values = list.Select(sample => (
+                IEnumerable<(DateTimeOffset, double?)> values = list.Where(sample => visible.Includes(sample.MeasuredAt)).Select(sample => (
                     sample.MeasuredAt,
                     SeriesBuilder.SampleValue(sample, quantity.Code, station.Sps30CorrectionPercent, Settings.PressureAltitudeMeters)));
                 series.Add(new ChartSeries
@@ -245,8 +274,8 @@ else
                 Decimals = quantity.Decimals,
                 Series = series,
                 Markers = showPeaks && isPm ? ChartSpec.Peaks(series, 1) : [],
-                XMin = from.ToUnixTimeMilliseconds(),
-                XMax = to.ToUnixTimeMilliseconds(),
+                XMin = visible.From.ToUnixTimeMilliseconds(),
+                XMax = visible.To.ToUnixTimeMilliseconds(),
                 BeginAtZero = quantity.BeginAtZero
             }));
         }

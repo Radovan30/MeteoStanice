@@ -30,6 +30,9 @@ def d2_hampel(pm: pd.DataFrame, window: int | None = None, k: float | None = Non
 
 
 def hampel_sensitivity(pm: pd.DataFrame, labels: pd.DataFrame, days: float) -> pd.DataFrame:
+    # Jedna stanice muze mit i vice useku tehoz typu v jednom dni.
+    references = list(labels.itertuples(index=False))
+    undervoltage_count = sum(lab.typ == "podpeti_napajeni" for lab in references)
     rows = []
     for minutes in (1, 3, 5, 15, 30):
         window = 6 * minutes + 1
@@ -37,9 +40,13 @@ def hampel_sensitivity(pm: pd.DataFrame, labels: pd.DataFrame, days: float) -> p
             seg = segments(d2_hampel(pm, window, k), pm, "Hampel")
             row = {"okno_min": minutes, "okno_vzorku": window, "k": k,
                    "segmentu_za_den_na_stanici": round(len(seg) / days / pm.shape[1], 2)}
-            for _, lab in labels.iterrows():
-                hit = seg[(seg["stanice"] == lab["stanice"]) & (seg["od"] <= lab["do"]) & (seg["do"] >= lab["od"])]
-                row[f"zachyceno_{lab['typ']}_{lab['od']:%d.%m.}"] = bool(len(hit))
+            row["podpeti_celkem"] = undervoltage_count
+            row["podpeti_zachyceno"] = 0
+            for number, lab in enumerate(references, start=1):
+                hit = ((seg["stanice"] == lab.stanice) & (seg["od"] <= lab.do) & (seg["do"] >= lab.od)).any()
+                row[f"zachyceno_{number}_{lab.typ}_{lab.stanice}_{lab.od.isoformat()}"] = bool(hit)
+                if lab.typ == "podpeti_napajeni" and hit:
+                    row["podpeti_zachyceno"] += 1
             rows.append(row)
     return pd.DataFrame(rows)
 

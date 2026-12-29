@@ -1,13 +1,37 @@
 @implements IAsyncDisposable
 @inject IJSRuntime JS
+@inject TimeDisplay Times
 
-<div class="chart-box">
-    @if (!string.IsNullOrEmpty(Title))
-    {
-        <div class="chart-title">@Title</div>
-    }
+<div class="chart-box @(expanded ? "chart-expanded" : "")" @ref="box">
+    <div class="chart-head">
+        <div class="chart-title">
+            @Title
+            @if (expanded)
+            {
+                <div class="chart-selection">@Times.Full(Range.From) – @Times.Full(Range.To)</div>
+            }
+        </div>
+        <div class="chart-actions" role="group" aria-label="Ovládání grafu @Title">
+            <button type="button" title="Posunout doleva" aria-label="Posunout doleva" disabled="@(Range.From <= Bounds.From)" @onclick="() => Change(Range.Shift(-1))">‹</button>
+            <button type="button" title="Oddálit" aria-label="Oddálit" disabled="@AtFullRange" @onclick="() => Change(Range.Scale(2))">−</button>
+            <button type="button" title="Přiblížit" aria-label="Přiblížit" disabled="@(Range.Duration <= Minimum)" @onclick="() => Change(Range.Scale(0.5))">+</button>
+            <button type="button" title="Posunout doprava" aria-label="Posunout doprava" disabled="@(Range.To >= Bounds.To)" @onclick="() => Change(Range.Shift(1))">›</button>
+            <button type="button" class="chart-reset" disabled="@AtFullRange" @onclick="() => Change(Bounds)">Celé období</button>
+            <button type="button" class="chart-expand" title="@(expanded ? "Zmenšit (Esc)" : "Zvětšit graf")"
+                    aria-label="@(expanded ? "Zmenšit graf" : "Zvětšit graf")" aria-pressed="@expanded.ToString().ToLowerInvariant()" @onclick="() => expanded = !expanded">
+                @if (expanded) { <span aria-hidden="true">×</span> }
+                else
+                {
+                    <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                        <path d="M2 8V2h6m4 0h6v6M2 12v6h6m4 0h6v-6"/>
+                    </svg>
+                }
+            </button>
+        </div>
+    </div>
     <div class="chart-canvas" style="height:@(Height)px">
-        <canvas @ref="canvas"></canvas>
+        <canvas @ref="canvas" aria-label="@Title" role="img"></canvas>
+        <div class="chart-brush" hidden></div>
     </div>
 </div>
 
@@ -18,6 +42,37 @@
     [Parameter] public string? Title { get; set; }
 
     [Parameter] public int Height { get; set; } = 220;
+    [Parameter, EditorRequired] public ChartRange Bounds { get; set; }
+    [Parameter, EditorRequired] public EventCallback<ChartRange> RangeChanged { get; set; }
+
+    private ChartRange Range => Spec.XMin is long min && Spec.XMax is long max
+        ? ChartRange.FromMilliseconds(min, max) : Bounds;
+    private bool AtFullRange => Range.Duration >= Bounds.Duration - TimeSpan.FromMilliseconds(1);
+    private TimeSpan Minimum => Bounds.Duration < TimeSpan.FromMinutes(1) ? Bounds.Duration : TimeSpan.FromMinutes(1);
+    private bool expanded;
+    private ElementReference box;
+    private DotNetObjectReference<TimeChart>? callback;
+
+    public async Task ScrollIntoViewAsync()
+    {
+        if (!disposed && module is not null)
+            await module.InvokeVoidAsync("scrollToChart", box);
+    }
+
+    [JSInvokable]
+    public Task ZoomTo(long from, long to) => disposed || to <= from
+        ? Task.CompletedTask
+        : Change(ChartRange.FromMilliseconds(from, to));
+
+    private Task Change(ChartRange next)
+    {
+        if (next.Duration < Minimum)
+        {
+            var start = next.From + (next.Duration - Minimum) / 2;
+            next = new(start, start + Minimum);
+        }
+        return RangeChanged.InvokeAsync(next.Fit(Bounds));
+    }
 
     private ElementReference canvas;
     private IJSObjectReference? module;
@@ -47,7 +102,8 @@
                 ChartSpec current = Spec;
                 if (chartId is null)
                 {
-                    chartId = await module.InvokeAsync<string>("create", canvas, current.ToJs());
+                    callback ??= DotNetObjectReference.Create(this);
+                    chartId = await module.InvokeAsync<string>("create", canvas, current.ToJs(), callback);
                 }
                 else
                 {
@@ -84,6 +140,10 @@
         }
         catch (JSDisconnectedException)
         {
+        }
+        finally
+        {
+            callback?.Dispose();
         }
     }
 }

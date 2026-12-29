@@ -1,4 +1,5 @@
 @page "/vyhodnoceni"
+@using System.Globalization
 @implements IDisposable
 @inject MeteoApiClient Api
 @inject LiveUpdates Live
@@ -14,11 +15,11 @@
 <div class="eval-form">
     <div>
         <label class="form-label small mb-0" for="od">Od</label>
-        <input id="od" type="datetime-local" class="form-control form-control-sm" @bind="fromLocal" @bind:format="yyyy-MM-ddTHH:mm" @bind:after="CancelRun" />
+        <input id="od" type="datetime-local" class="form-control form-control-sm" required value="@fromLocal" @onchange="e => SetDate(e, true)" />
     </div>
     <div>
         <label class="form-label small mb-0" for="do">Do</label>
-        <input id="do" type="datetime-local" class="form-control form-control-sm" @bind="toLocal" @bind:format="yyyy-MM-ddTHH:mm" @bind:after="CancelRun" />
+        <input id="do" type="datetime-local" class="form-control form-control-sm" required value="@toLocal" @onchange="e => SetDate(e, false)" />
     </div>
     <div class="btn-group btn-group-sm align-self-end" role="group" aria-label="Rychlá volba období">
         <button type="button" class="btn btn-outline-secondary" @onclick="() => Last(TimeSpan.FromHours(24))">24 h</button>
@@ -119,7 +120,7 @@
                         int sensorErrors = row.Sht40ErrorSamples + row.Bmp280ErrorSamples + row.Sps30ErrorSamples;
                         <tr>
                             <td><span class="dot-inline" style="background:@StationColor(row.StationCode)"></span>@row.StationCode</td>
-                            <td class="num">@Measures.Format(row.CompletenessPercent, 1) % <span class="text-muted small">(@row.ReceivedSamples.ToString("N0") / @row.ExpectedSamples.ToString("N0"))</span></td>
+                            <td class="num">@Measures.FormatCompleteness(row) <span class="text-muted small">(@row.ReceivedSamples.ToString("N0") / @row.ExpectedSamples.ToString("N0"))</span></td>
                             <td class="num">@row.GapCount <span class="text-muted small">(@Measures.Format(row.GapMinutes, 0) min)</span></td>
                             <td class="num">@row.LateDeliveryCount</td>
                             <td class="num @(row.UndervoltageWindows > 0 ? "cell-bad" : "")">@row.UndervoltageWindows</td>
@@ -244,28 +245,89 @@
         </p>
     }
 
+}
+
+<JournalEntryForm Stations="stations" Selection="selectedEvent" Saved="JournalSavedAsync"
+                  DefaultStation="@(selected.Count == 1 ? selected.First() : null)">
+    @if (result is not null)
+    {
+        <label class="journal-toggle">
+            <input type="checkbox" @bind="showJournal" @bind:after="RefreshJournalAsync" />
+            Zobrazit deník zásahů
+        </label>
+        @if (showJournal)
+        {
+            <button type="button" class="btn btn-link btn-sm p-0" disabled="@journalLoading" @onclick="RefreshJournalAsync">
+                @(journalLoading ? "Načítám…" : "Obnovit deník")
+            </button>
+        }
+    }
+    else
+    {
+        <b>Deník zásahů</b>
+    }
+</JournalEntryForm>
+@if (journalNotice is not null)
+{
+    <p class="small text-success mb-2" role="status">@journalNotice</p>
+}
+@if (journalError is not null)
+{
+    <p class="small text-danger mb-2" role="alert">@journalError</p>
+}
+
+@if (result is not null)
+{
     @if (valueChart is not null)
     {
         <div class="chart-toolbar">
-            @if (zoom is not null)
+            @if (zoom is { } range)
             {
-                <span>Přiblíženo: @Times.Full(zoom.Value.From) – @Times.Full(zoom.Value.To)</span>
-                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="ResetZoom">Celé období</button>
+                <span class="chart-selection">@Times.Full(range.From) – @Times.Full(range.To)</span>
             }
             else
             {
-                <span class="text-muted small">Kliknutím na událost v tabulce se graf přiblíží na její úsek.</span>
+                <span class="chart-hint">Klikněte na událost v tabulce nebo vyberte úsek tažením v grafu. Přiblížení upravíte tlačítky + a − nebo Ctrl a kolečkem.</span>
             }
-            @if (chartNote is not null)
+            @if (selectedEvent is { } currentEvent)
             {
-                <span class="text-muted small">@chartNote</span>
+                <span class="chart-selection">@currentEvent.Title · @Times.Full(currentEvent.From) · @string.Join(", ", currentEvent.Stations)</span>
             }
+            <span class="text-muted small" role="status">@chartNote</span>
         </div>
-        <TimeChart Spec="valueChart" Title="@ChartTitle" Height="300" />
+        <TimeChart @ref="mainChart" Spec="valueChart" Title="@ChartTitle" Height="300" Bounds="Bounds" RangeChanged="ChangeRangeAsync" />
+    }
+    @if (showJournal && !journalLoading && journalError is null)
+    {
+        <section class="journal-log" aria-label="Záznamy v zobrazeném úseku">
+            <div class="journal-heading">Deník v zobrazeném úseku (@visibleJournal.Count)</div>
+            @if (visibleJournal.Count == 0)
+            {
+                <span class="text-muted small">V tomto úseku nejsou pro vybrané stanice žádné zápisy.</span>
+            }
+            else
+            {
+                <div class="journal-rows">
+                    @for (int i = 0; i < visibleJournal.Count; i++)
+                    {
+                        var entry = visibleJournal[i];
+                        <button type="button" class="journal-row @(entry.Id == focusedEntry ? "focused" : "")"
+                                @key="entry.Id" @onclick="() => FocusEntryAsync(entry)" title="Přiblížit v grafu">
+                            <span class="journal-index">#@(i + 1)</span>
+                            <span>@JournalTime(entry)<small>@Journal.Station(entry)</small></span>
+                            <span><b>@entry.Title</b> · @Journal.Category(entry.Category)
+                                @if (entry.Description.Length > 0) { <small>@entry.Description</small> }
+                                @if (entry.AffectedChannels.Length > 0) { <small>Veličiny: @entry.AffectedChannels</small> }
+                            </span>
+                        </button>
+                    }
+                </div>
+            }
+        </section>
     }
     @if (scoreChart is not null && ShowModelScores)
     {
-        <TimeChart Spec="scoreChart" Title="Skóre modelu D6 po 10 min (nad prahem = neobvyklý interval)" Height="200" />
+        <TimeChart Spec="scoreChart" Title="Skóre modelu D6 po 10 min (nad prahem = neobvyklý interval)" Height="200" Bounds="Bounds" RangeChanged="ChangeRangeAsync" />
     }
 
     @if (VisibleEvents.Count > 0)
@@ -292,9 +354,9 @@
                     @foreach (AnalysisEventDto item in VisibleEvents)
                     {
                         KindInfo info = AnalysisLabels.Kind(item.Kind);
-                        <tr class="@(ReferenceEquals(item, selectedEvent) ? "table-active" : "")" style="cursor:pointer" @onclick="() => Select(item)"
+                        <tr class="@(ReferenceEquals(item, selectedEvent) ? "table-active" : "")" style="cursor:pointer" @onclick="() => SelectAsync(item)"
                             title="Přiblížit graf na tento úsek">
-                            <td class="text-nowrap">@Times.Short(item.From)</td>
+                            <td class="text-nowrap"><button type="button" class="btn btn-link btn-sm p-0" title="Přiblížit v grafu">@Times.Short(item.From)</button></td>
                             <td class="text-nowrap">@TimeDisplay.Duration(item.To - item.From)</td>
                             <td>@string.Join(", ", item.Stations)</td>
                             <td class="small">@AnalysisLabels.Target(item.Channel)</td>
@@ -377,19 +439,28 @@
     private readonly HashSet<string> selected = [];
     private readonly HashSet<string> hiddenKinds = [];
     private List<StationDto> stations = [];
-    private DateTime fromLocal;
-    private DateTime toLocal;
+    private const string LocalFormat = "yyyy-MM-dd'T'HH:mm";
+    private static readonly string[] LocalFormats = [LocalFormat, LocalFormat + ":ss"];
+    private string fromLocal = "";
+    private string toLocal = "";
     private bool running;
     private string? error;
     private string? chartNote;
     private string view = SummaryView;
     private AnalysisResultDto? result;
     private AnalysisEventDto? selectedEvent;
-    private (DateTimeOffset From, DateTimeOffset To)? zoom;
+    private ChartRange Bounds => new(result!.From, result.To);
+    private ChartRange? zoom;
+    private TimeChart? mainChart;
+    private StationDto[] chartStations = [];
+    private ChartData overview = ChartData.Empty;
+    private string? overviewNote;
+    private ChartRange? detailRange;
+    private CancellationTokenSource? detailCts;
     private ChartData data = ChartData.Empty;
     private ChartSpec? valueChart;
     private ChartSpec? scoreChart;
-    private bool ShowModelScores => view is SummaryView or "pm25" && result?.Scores.Count > 0;
+    private bool ShowModelScores => ChartChannel.Code == "pm25" && result?.Scores.Count > 0;
     private CancellationTokenSource? cts;
     private readonly CancellationTokenSource lifetime = new();
 
@@ -397,11 +468,10 @@
     private sealed record ChartData(
         IReadOnlyDictionary<string, List<SensorSampleDto>> Samples,
         IReadOnlyDictionary<string, List<MeasurementDto>> Measurements,
-        bool Raw,
-        int WindowSeconds)
+        bool Raw)
     {
         public static readonly ChartData Empty = new(
-            new Dictionary<string, List<SensorSampleDto>>(), new Dictionary<string, List<MeasurementDto>>(), true, 10);
+            new Dictionary<string, List<SensorSampleDto>>(), new Dictionary<string, List<MeasurementDto>>(), true);
     }
 
     /// <summary>Priznaky kvality jedne stanice, kanalu a kontroly souhrnne.</summary>
@@ -412,11 +482,16 @@
 
     private ChannelInfo? CurrentChannel => AnalysisLabels.Channel(view);
 
-    /// <summary>Velicina, jejiz prubeh se kresli (v souhrnu PM2,5).</summary>
-    private ChannelInfo ChartChannel => CurrentChannel ?? AnalysisLabels.Channel("pm25")!;
+    /// <summary>V souhrnu přepne vybraná událost křivku z PM2,5 na příslušnou veličinu.</summary>
+    private ChannelInfo ChartChannel => CurrentChannel ?? AnalysisLabels.Channel(selectedEvent?.Channel switch
+    {
+        "sht40" => "temperature",
+        "bmp280" => "pressure",
+        var channel => channel ?? ""
+    }) ?? AnalysisLabels.Channel("pm25")!;
 
     private string ChartTitle => view == SummaryView
-        ? "PM2,5 [µg/m³] s vyznačenými událostmi souhrnu"
+        ? $"{ChartChannel.Label} [{ChartChannel.Unit}] s vyznačenými událostmi souhrnu"
         : $"{ChartChannel.Label} [{ChartChannel.Unit}] s vyznačenými událostmi";
 
     private List<AnalysisEventDto> CurrentEvents
@@ -499,9 +574,7 @@
 
     protected override async Task OnInitializedAsync()
     {
-        DateTime now = Times.NowLocal();
-        toLocal = new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute, 0);
-        fromLocal = toLocal.AddHours(-24);
+        Last(TimeSpan.FromHours(24));
         CancellationToken ct = lifetime.Token;
         try
         {
@@ -526,8 +599,17 @@
     {
         CancelRun();
         DateTime now = Times.NowLocal();
-        toLocal = new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute, 0);
-        fromLocal = toLocal - period;
+        toLocal = now.ToString(LocalFormat, CultureInfo.InvariantCulture);
+        fromLocal = (now - period).ToString(LocalFormat, CultureInfo.InvariantCulture);
+    }
+
+    // Blazor u datetime-local doplňuje sekundy. Rychlé volby používají jen hodiny a minuty.
+    private void SetDate(ChangeEventArgs args, bool start)
+    {
+        string value = args.Value?.ToString() ?? "";
+        if (start) fromLocal = value;
+        else toLocal = value;
+        CancelRun();
     }
 
     private string StationColor(string code)
@@ -546,8 +628,15 @@
 
     private async Task RunAsync()
     {
-        DateTimeOffset from = Times.FromLocal(fromLocal);
-        DateTimeOffset to = Times.FromLocal(toLocal);
+        if (!DateTime.TryParseExact(fromLocal, LocalFormats, CultureInfo.InvariantCulture, DateTimeStyles.None, out var start)
+            || !DateTime.TryParseExact(toLocal, LocalFormats, CultureInfo.InvariantCulture, DateTimeStyles.None, out var end))
+        {
+            error = "Vyplňte datum a čas začátku i konce období.";
+            return;
+        }
+
+        DateTimeOffset from = Times.FromLocal(start);
+        DateTimeOffset to = Times.FromLocal(end);
         if (to <= from)
         {
             error = "Konec období musí být po jeho začátku.";
@@ -567,6 +656,10 @@
         }
 
         CancelRun();
+        CancelDetail();
+        ResetJournal();
+        journalNotice = null;
+        overview = data = ChartData.Empty;
         using var request = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         cts = request;
         CancellationToken ct = request.Token;
@@ -594,9 +687,12 @@
             (ChartData loaded, string note) = await LoadChartDataAsync(analysis.From, analysis.To, targets, ct);
             ct.ThrowIfCancellationRequested();
             result = analysis;
-            data = loaded;
-            chartNote = note;
+            chartStations = targets;
+            overview = data = loaded;
+            overviewNote = chartNote = note;
             BuildCharts();
+            running = false;
+            if (showJournal) await RefreshJournalAsync();
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -626,7 +722,6 @@
         var measurements = new Dictionary<string, List<MeasurementDto>>();
         string? note = null;
         bool raw = to - from <= RawSampleLimit;
-        int window = SeriesBuilder.WindowSeconds(to - from, 1500);
         foreach (StationDto station in targets)
         {
             ct.ThrowIfCancellationRequested();
@@ -650,9 +745,16 @@
         }
 
         note ??= raw
-            ? $"Křivky: průměr 10s vzorků po {(window < 60 ? $"{window} s" : $"{window / 60.0:0.#} min")}; PM bez korekce SPS30 a tlak na stanici, stejně jako je vyhodnocuje backend."
+            ? RawNote(to - from)
             : "Křivky: 10min průměry (u období nad 48 h); PM bez korekce SPS30 a tlak na stanici.";
-        return (new ChartData(samples, measurements, raw, window), note);
+        return (new ChartData(samples, measurements, raw), note);
+    }
+
+    private static string RawNote(TimeSpan duration)
+    {
+        int seconds = SeriesBuilder.WindowSeconds(duration, 1500);
+        string resolution = seconds == 10 ? "10s vzorky" : $"Průměry po {seconds} s";
+        return $"{resolution} · PM bez korekce SPS30 a tlak na stanici.";
     }
 
     /// <summary>Hodnota z 10s vzorku tak, jak ji vyhodnocuje backend: bez korekce SPS30 a s tlakem na stanici.</summary>
@@ -676,7 +778,6 @@
     {
         view = value;
         selectedEvent = null;
-        zoom = null;
         hiddenKinds.Clear();
         BuildCharts();
     }
@@ -689,8 +790,13 @@
         }
 
         ChannelInfo channel = ChartChannel;
-        long xMin = (zoom?.From ?? result.From).ToUnixTimeMilliseconds();
-        long xMax = (zoom?.To ?? result.To).ToUnixTimeMilliseconds();
+        ChartRange visible = zoom ?? Bounds;
+        long xMin = visible.From.ToUnixTimeMilliseconds();
+        long xMax = visible.To.ToUnixTimeMilliseconds();
+        visibleJournal = journal.Where(a => Journal.Overlaps(a, visible.From, visible.To)).ToList();
+        var marks = visibleJournal.Select((entry, index) => new JournalMark(
+            entry.StartsAt.ToUnixTimeMilliseconds(), entry.EndsAt?.ToUnixTimeMilliseconds(),
+            $"#{index + 1} {Journal.Station(entry)} · {entry.Title}", entry.Id == focusedEntry)).ToList();
 
         List<ChartSeries> series = [];
         if (data.Raw)
@@ -701,7 +807,8 @@
                 {
                     Label = item.Key,
                     Color = StationColor(item.Key),
-                    Points = SeriesBuilder.Bucket(item.Value.Select(s => (s.MeasuredAt, SampleValue(s, channel.Code))), data.WindowSeconds)
+                    Points = SeriesBuilder.Bucket(item.Value.Where(s => visible.Includes(s.MeasuredAt))
+                        .Select(s => (s.MeasuredAt, SampleValue(s, channel.Code))), SeriesBuilder.WindowSeconds(visible.Duration, 1500))
                 });
             }
         }
@@ -713,29 +820,21 @@
                 {
                     Label = item.Key,
                     Color = StationColor(item.Key),
-                    Points = SeriesBuilder.Points(item.Value.Select(m => (m.MeasuredAt, AggregateValue(m, channel.Code))), TimeSpan.FromMinutes(25))
+                    Points = SeriesBuilder.Points(item.Value.Where(m => visible.Includes(m.MeasuredAt))
+                        .Select(m => (m.MeasuredAt, AggregateValue(m, channel.Code))), TimeSpan.FromMinutes(25))
                 });
             }
         }
 
-        // Vrcholy (jen u PM) v zobrazenem useku: pri priblizeni se hleda maximum jen ve vyrezu.
-        List<ChartSeries> visibleForPeaks = series
-            .Select(item => new ChartSeries
-            {
-                Label = item.Label,
-                Color = item.Color,
-                Points = item.Points.Where(point => point.X >= xMin && point.X <= xMax).ToList()
-            })
-            .ToList();
-
         List<ChartBox> boxes = VisibleEvents
+            .Where(item => item.To >= visible.From && item.From < visible.To)
             .Select(item =>
             {
                 KindInfo info = AnalysisLabels.Kind(item.Kind);
                 bool isSelected = ReferenceEquals(item, selectedEvent);
                 long start = item.From.ToUnixTimeMilliseconds();
                 // Kratke useky (napr. jedna spicka) by byly v grafu neviditelne: nejmene 0,4 % sirky osy.
-                long minWidth = Math.Max(60_000, (xMax - xMin) / 250);
+                long minWidth = Math.Max(1_000, (xMax - xMin) / 250);
                 long end = Math.Max(item.To.ToUnixTimeMilliseconds(), start + minWidth);
                 return new ChartBox
                 {
@@ -743,7 +842,7 @@
                     XMax = end,
                     Color = Measures.WithAlpha(info.Color, isSelected ? 0.35 : 0.16),
                     BorderColor = isSelected ? info.Color : null,
-                    Label = isSelected || zoom is not null ? $"{info.Icon} {info.Label} ({string.Join(", ", item.Stations)})" : null
+                    Label = isSelected ? $"{info.Icon} {info.Label} ({string.Join(", ", item.Stations)})" : null
                 };
             })
             .ToList();
@@ -754,7 +853,8 @@
             Decimals = channel.Decimals,
             Series = series,
             Boxes = boxes,
-            Markers = channel.BeginAtZero ? ChartSpec.Peaks(visibleForPeaks, channel.Decimals) : [],
+            Journal = marks,
+            Markers = channel.BeginAtZero ? ChartSpec.Peaks(series, channel.Decimals) : [],
             XMin = xMin,
             XMax = xMax,
             BeginAtZero = channel.BeginAtZero
@@ -767,14 +867,14 @@
         }
 
         List<ChartSeries> scoreSeries = result.Scores
+            .Where(s => s.IntervalStart < visible.To && s.IntervalStart.AddMinutes(10) > visible.From)
             .GroupBy(item => item.StationCode)
             .OrderBy(group => group.Key)
             .Select(group => new ChartSeries
             {
                 Label = group.Key,
                 Color = StationColor(group.Key),
-                Points = SeriesBuilder.Points(group.Select(item => (item.IntervalStart, (double?)item.Score)), TimeSpan.FromMinutes(25)),
-                PointRadius = 0
+                Points = ScorePoints(group, visible)
             })
             .ToList();
 
@@ -784,10 +884,32 @@
             Decimals = 3,
             Series = scoreSeries,
             Boxes = boxes.Where(box => box.BorderColor is not null).ToList(),
+            Journal = marks,
             HLines = [new ChartHLine { Y = result.ModelThreshold, Color = "#C62828", Label = $"práh {Measures.Format(result.ModelThreshold, 3)}" }],
             XMin = xMin,
             XMax = xMax
         };
+    }
+
+    private static List<ChartPoint> ScorePoints(IEnumerable<AnalysisIntervalScoreDto> scores, ChartRange visible)
+    {
+        if (visible.Duration > TimeSpan.FromHours(12))
+            return SeriesBuilder.Points(scores.Select(s => (s.IntervalStart, (double?)s.Score)), TimeSpan.FromMinutes(10));
+
+        // D6 udává hodnotu pro celý interval. V detailu ji zobrazíme i mezi dvěma značkami po 10 min.
+        List<ChartPoint> points = [];
+        foreach (var score in scores.OrderBy(s => s.IntervalStart))
+        {
+            var start = score.IntervalStart;
+            var end = start.AddMinutes(10);
+            long left = Math.Max(start.ToUnixTimeMilliseconds(), visible.From.ToUnixTimeMilliseconds());
+            long right = Math.Min(end.ToUnixTimeMilliseconds(), visible.To.ToUnixTimeMilliseconds()) - 1;
+            if (points.Count > 0 && points[^1].X + 1 < left)
+                points.Add(new ChartPoint(points[^1].X + 1, null));
+            points.Add(new ChartPoint(left, score.Score));
+            if (right > left) points.Add(new ChartPoint(right, score.Score));
+        }
+        return points;
     }
 
     private void ToggleKind(string kind)
@@ -805,32 +927,91 @@
         BuildCharts();
     }
 
-    private void Select(AnalysisEventDto item)
+    private async Task SelectAsync(AnalysisEventDto item)
     {
+        if (result is null) return;
         selectedEvent = item;
-        TimeSpan duration = item.To - item.From;
-        TimeSpan pad = duration < TimeSpan.FromMinutes(20) ? TimeSpan.FromMinutes(20) : duration;
-        DateTimeOffset from = item.From - pad;
-        DateTimeOffset to = item.To + pad;
-        if (result is not null)
-        {
-            from = from < result.From ? result.From : from;
-            to = to > result.To ? result.To : to;
-        }
-
-        zoom = (from, to);
-        BuildCharts();
+        focusedEntry = null;
+        await FocusRangeAsync(item.From, item.To);
     }
 
-    private void ResetZoom()
+    private async Task FocusRangeAsync(DateTimeOffset from, DateTimeOffset to)
     {
-        zoom = null;
-        selectedEvent = null;
+        TimeSpan duration = to - from;
+        TimeSpan pad = TimeSpan.FromMinutes(Math.Clamp(duration.TotalMinutes / 4, 10, 60));
+        var range = new ChartRange(from - pad, to + pad).Fit(Bounds);
+        Task changed = ChangeRangeAsync(range, keepSelection: true);
+        StateHasChanged();
+        if (mainChart is not null) await mainChart.ScrollIntoViewAsync();
+        await changed;
+    }
+
+    private void CancelDetail()
+    {
+        detailCts?.Cancel();
+        detailCts = null;
+        detailRange = null;
+    }
+
+    private Task ChangeRangeAsync(ChartRange range) => ChangeRangeAsync(range, keepSelection: false);
+
+    private async Task ChangeRangeAsync(ChartRange range, bool keepSelection)
+    {
+        if (result is null || lifetime.IsCancellationRequested) return;
+        zoom = range == Bounds ? null : range;
+        if (!keepSelection) focusedEntry = null;
+        if (!keepSelection && (zoom is null || selectedEvent?.To < range.From || selectedEvent?.From > range.To))
+            selectedEvent = null;
+
+        bool reuse = detailRange?.Contains(range) == true;
+        if (!reuse)
+        {
+            CancelDetail();
+            data = overview;
+        }
+
+        if (data.Raw || range.Duration > RawSampleLimit)
+        {
+            chartNote = data.Raw ? RawNote(range.Duration) : overviewNote;
+            BuildCharts();
+            return;
+        }
+
+        // Měsíční přehled ponecháme v paměti. Při přiblížení načteme jen vzorky výřezu.
+        using var request = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        detailCts = request;
+        chartNote = "Načítám detail z desetisekundových vzorků…";
         BuildCharts();
+        StateHasChanged();
+        try
+        {
+            var (loaded, note) = await LoadChartDataAsync(range.From, range.To, chartStations, request.Token);
+            request.Token.ThrowIfCancellationRequested();
+            if (loaded.Samples.Count == chartStations.Length)
+            {
+                detailRange = range;
+                data = loaded;
+            }
+            chartNote = detailRange is null ? $"{note} Zobrazuji 10min průměry." : note;
+            BuildCharts();
+        }
+        catch (Exception) when (request.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex)
+        {
+            chartNote = $"Detail se nepodařilo načíst ({ex.Message}). Zobrazuji 10min průměry.";
+        }
+        finally
+        {
+            if (detailCts == request) detailCts = null;
+        }
     }
 
     public void Dispose()
     {
+        ResetJournal();
+        CancelDetail();
         lifetime.Cancel();
         lifetime.Dispose();
     }

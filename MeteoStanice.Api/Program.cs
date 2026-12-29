@@ -4,6 +4,7 @@ using MeteoStanice.Api.Services;
 using MeteoStanice.Data;
 using MeteoStanice.Quality;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.AspNetCore.RateLimiting;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -31,6 +32,16 @@ builder.Services.AddSingleton(_ => IsolationForestModel.Load(modelFolder));
 builder.Services.AddSingleton<PeriodAnalyzer>();
 builder.Services.AddScoped<PeriodAnalysisService>();
 builder.Services.AddControllers();
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.AddFixedWindowLimiter("journal", limiter =>
+    {
+        limiter.PermitLimit = 10;
+        limiter.Window = TimeSpan.FromMinutes(1);
+        limiter.QueueLimit = 0;
+    });
+});
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 builder.Services.AddSignalR();
@@ -74,6 +85,7 @@ app.UseSwaggerUI(options =>
 });
 
 app.UseCors("Dashboard");
+app.UseRateLimiter();
 app.UseAuthorization();
 app.MapGet("/", () => Results.Redirect("/swagger")).ExcludeFromDescription();
 app.MapGet("/api", () => Results.Ok(new

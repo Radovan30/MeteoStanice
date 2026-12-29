@@ -3,6 +3,8 @@ namespace MeteoStanice.Web.Components.Charts;
 /// <summary>Bod casove rady: X v milisekundach od 1. 1. 1970 (UTC), Y null = preruseni krivky.</summary>
 public sealed record ChartPoint(long X, double? Y);
 
+public sealed record JournalMark(long Start, long? End, string Label, bool Selected);
+
 public sealed class ChartSeries
 {
     public string Label { get; init; } = string.Empty;
@@ -48,6 +50,7 @@ public sealed class ChartSpec
     public int Decimals { get; init; } = 1;
     public IReadOnlyList<ChartSeries> Series { get; init; } = [];
     public IReadOnlyList<ChartBox> Boxes { get; init; } = [];
+    public IReadOnlyList<JournalMark> Journal { get; init; } = [];
     public IReadOnlyList<ChartMarker> Markers { get; init; } = [];
     public IReadOnlyList<ChartHLine> HLines { get; init; } = [];
     public long? XMin { get; init; }
@@ -60,6 +63,7 @@ public sealed class ChartSpec
     public object ToJs() => new
     {
         unit = Unit,
+        journal = Journal,
         decimals = Decimals,
         xMin = XMin,
         xMax = XMax,

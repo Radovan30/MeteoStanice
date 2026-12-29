@@ -368,6 +368,7 @@ tmp_pdf_pages/
 tmp_pdf_pages_contact/
 
 # Lokalni tajne hodnoty (connection stringy s heslem) - neverzovat
+/.env
 appsettings.Local.json
 **/appsettings.Local.json
 

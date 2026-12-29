@@ -1,5 +1,6 @@
 using System.Net.Http.Json;
 using MeteoStanice.Contracts.Analysis;
+using MeteoStanice.Contracts.Annotations;
 using MeteoStanice.Contracts.Events;
 using MeteoStanice.Contracts.Measurements;
 using MeteoStanice.Contracts.Samples;
@@ -8,7 +9,7 @@ using MeteoStanice.Contracts.Stations;
 namespace MeteoStanice.Web.Services;
 
 /// <summary>
-/// Klient REST API MeteoStanice.Api. Web cte pouze GET endpointy (bez klice).
+/// Klient REST API MeteoStanice.Api. Jediný zápis z webu je přidání poznámky do deníku.
 /// </summary>
 public sealed class MeteoApiClient(HttpClient http)
 {
@@ -76,6 +77,29 @@ public sealed class MeteoApiClient(HttpClient http)
         }
 
         return (await response.Content.ReadFromJsonAsync<AnalysisResultDto>(ct), null);
+    }
+
+    public async Task<List<StationAnnotationDto>> GetJournalAsync(DateTimeOffset from, DateTimeOffset to, CancellationToken ct)
+        => await http.GetFromJsonAsync<List<StationAnnotationDto>>($"api/annotations?from={Q(from)}&to={Q(to)}", ct) ?? [];
+
+    public async Task<string?> AddJournalEntryAsync(StationAnnotationRequest entry, string password, CancellationToken ct)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, "api/annotations/journal")
+        {
+            Content = JsonContent.Create(entry)
+        };
+        request.Headers.Add("X-Journal-Password", password);
+        using var response = await http.SendAsync(request, ct);
+        return response.StatusCode switch
+        {
+            System.Net.HttpStatusCode.Created => null,
+            System.Net.HttpStatusCode.Unauthorized => "Nesprávné heslo pro zápis do deníku.",
+            System.Net.HttpStatusCode.Forbidden => "Zápis je vypnutý. Na serveru chybí heslo pro deník.",
+            System.Net.HttpStatusCode.TooManyRequests => "Příliš mnoho pokusů. Zkuste to za minutu.",
+            System.Net.HttpStatusCode.BadRequest => "Zkontrolujte stanici, čas a název zásahu.",
+            System.Net.HttpStatusCode.NotFound => "Tato verze API nepodporuje zápis do deníku z webu.",
+            _ => "Zápis se nepodařilo potvrdit. Před opakováním zkontrolujte deník."
+        };
     }
 
     private static string Q(DateTimeOffset value) => Uri.EscapeDataString(value.ToUniversalTime().ToString("O"));

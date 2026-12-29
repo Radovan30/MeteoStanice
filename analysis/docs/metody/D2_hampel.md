@@ -35,6 +35,8 @@ Okno vyžaduje alespoň $\lfloor W/2 \rfloor + 1$ platných hodnot, jinak se med
 
 Segmenty D2 se dále klasifikují (`classify` v `segmenty.py`): současně u ≥ 2 stanic bez příznaku D3 → *společná událost*; s příznakem D3 → *lokální/technická*; jinak *jen jedna stanice, malá odchylka*.
 
+Ve výstupu `citlivost_hampel.csv` udává `podpeti_celkem` počet referenčních úseků podpětí a `podpeti_zachyceno` počet těch, které se překrývají alespoň s jedním segmentem D2 na stejné stanici. Každý úsek se počítá pouze jednou. Sloupce `zachyceno_…` uvádějí výsledek pro každou referenční anomálii zvlášť. V názvu obsahují pořadové číslo, typ, stanici a čas začátku včetně časového posunu.
+
 ## Interpretace a omezení
 
 - Filtr pracuje s jedinou stanicí, a proto **nerozliší** technickou anomálii od skutečné rychlé změny ovzduší (kouř, místní zdroj). Rozhoduje až souběh s ostatními stanicemi.

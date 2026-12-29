@@ -1,17 +1,19 @@
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using MeteoStanice.Api.Security;
 using MeteoStanice.Contracts.Annotations;
 using MeteoStanice.Data;
 using MeteoStanice.Data.Entities;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 
 namespace MeteoStanice.Api.Controllers;
 
 /// <summary>
 /// Intervention log and reference annotations. Reading is public on the LAN,
-/// writing requires the administrator key (X-Admin-Key).
+/// Only the append-only journal action accepts a separate, restricted password.
 /// </summary>
 [ApiController]
 [Route("api/annotations")]
@@ -75,7 +77,34 @@ public sealed class AnnotationsController(MeteoDbContext dbContext) : Controller
 
     [HttpPost]
     [AdminApiKey]
-    public async Task<ActionResult<StationAnnotationDto>> Create(StationAnnotationRequest request, CancellationToken ct)
+    public Task<ActionResult<StationAnnotationDto>> Create(StationAnnotationRequest request, CancellationToken ct)
+        => InsertAsync(request, ct);
+
+    /// <summary>Add a journal note without changing the reference anomalies used in analysis.</summary>
+    [HttpPost("journal")]
+    [EnableRateLimiting("journal")]
+    public async Task<ActionResult<StationAnnotationDto>> AddJournalEntry(
+        StationAnnotationRequest request, [FromServices] IConfiguration configuration, CancellationToken ct)
+    {
+        string? password = configuration["Journal:Password"];
+        if (string.IsNullOrWhiteSpace(password))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        if (!Request.Headers.TryGetValue("X-Journal-Password", out var submitted) || submitted.Count != 1
+            || !CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(password), Encoding.UTF8.GetBytes(submitted.ToString())))
+        {
+            return Unauthorized();
+        }
+
+        // A journal entry must never influence the detectors, even for SensorFault / InducedAnomaly.
+        request.IsAnomaly = false;
+        request.EndsAt ??= request.StartsAt;
+        return await InsertAsync(request, ct);
+    }
+
+    private async Task<ActionResult<StationAnnotationDto>> InsertAsync(StationAnnotationRequest request, CancellationToken ct)
     {
         StationAnnotation annotation = new() { CreatedAt = DateTimeOffset.UtcNow };
         ActionResult? error = await ApplyAsync(annotation, request, ct);

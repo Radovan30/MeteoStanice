@@ -1,6 +1,16 @@
 # MeteoStanice.Web – ukázková webová aplikace
 
-Blazor Server (.NET 10) nad `MeteoStanice.Api`. Slouží jako ukázka mimo diplomovou práci. Web nečte databázi přímo, používá jen GET endpointy API (bez klíče) a SignalR hub `/hubs/meteo`. Do databáze nic nezapisuje.
+Blazor Server (.NET 10) nad `MeteoStanice.Api`. Slouží jako ukázka mimo diplomovou práci. Web čte data přes API a SignalR hub `/hubs/meteo`. Jedinou operací zápisu je přidání poznámky do deníku přes API.
+
+## Deník zásahů ve Vyhodnocení
+
+Po výpočtu zapněte **Zobrazit deník zásahů**. Web načte z `GET /api/annotations` časově související záznamy pro vybrané stanice včetně společných záznamů. Číslované značky v grafech odpovídají seznamu pod hlavním grafem. Kliknutím na zápis přiblížíte čas zásahu. Při změně přiblížení se seznam přizpůsobí výřezu. **Obnovit deník** načte nové zápisy bez přepočtu detekcí.
+
+**Zapsat zásah** funguje i před spuštěním výpočtu. Po výběru detekované události formulář nabídne její čas a u jedné dotčené stanice i její kód. Bez konce se nový zásah uloží jako okamžik. Stávající zápisy s koncem `null` platí dál až do konce výřezu. Časy ve formuláři jsou místní podle `Web:TimeZone`.
+
+Zápis vyžaduje aktualizované API i web. API přijímá na `POST /api/annotations/journal` samostatné heslo v hlavičce `X-Journal-Password`. Vždy ukládá `IsAnomaly=false`, a to i u kategorie poruchy. Zápis tedy neovlivní detekce ani příznaky kvality. Úpravy, mazání a správa referenčních anotací zůstávají vyhrazené administrátorovi.
+
+Heslo nastavte pouze v API pomocí `Journal:Password` v lokálním `appsettings.Local.json` nebo proměnné prostředí `Journal__Password`. Docker Compose přebírá `METEO_JOURNAL_PASSWORD` z prostředí nebo z lokálního souboru `.env` vedle `docker-compose.yml`. Bez nastavení hesla je zápis vypnutý. Limit pro tento endpoint je 10 pokusů za minutu celkem. Heslo se přenáší při každém zápisu, proto používejte HTTPS a mimo důvěryhodnou místní síť zvolte silné heslo.
 
 ## Stránky
 
@@ -70,6 +80,10 @@ Compose spustí web na [http://localhost:5081](http://localhost:5081), API na [h
 - Jedno spojení na API sdílejí všechny otevřené prohlížeče (`Services/LiveUpdates.cs`).
 
 ## Grafy
+
+Na stránkách **Průběh měření** a **Vyhodnocení období** vyberete časový úsek tažením v grafu. Přiblížení lze změnit také tlačítky + a − nebo přes Ctrl a kolečko myši. Šipky posunou výřez o polovinu jeho délky. Ikona vpravo nahoře zvětší graf přes okno prohlížeče, klávesa Esc ho vrátí zpět.
+
+Grafy na jedné stránce sdílejí časovou osu. V Průběhu měření se po dobu přiblížení pozastaví živá obnova. Tlačítko **Celé období** znovu načte aktuální data. Ve Vyhodnocení klikněte na řádek události pro přesun na příslušný úsek. U přehledu delšího než 48 hodin se při přiblížení na nejvýše 48 hodin načtou desetisekundové vzorky výřezu. Vyhodnocení se tím nespouští znovu.
 
 Grafy kreslí [Chart.js](https://www.chartjs.org/) 4 s pluginem [chartjs-plugin-annotation](https://www.chartjs.org/chartjs-plugin-annotation/) (vyznačené úseky, prahy, vrcholy) a adaptérem `chartjs-adapter-date-fns` pro časovou osu. Knihovny jsou uložené v `wwwroot/lib/chartjs` (verze a licence MIT tamtéž), takže web nepotřebuje přístup na CDN.
 
