@@ -50,6 +50,7 @@ public static class AnalysisLabels
         "sht40" => "SHT40 (teplota, vlhkost)",
         "bmp280" => "BMP280 (tlak)",
         "sps30" => "SPS30 (PM)",
+        "batteryVoltage" => "napětí baterie",
         "typicalParticleSize" => "velikost částic",
         _ => Channel(channel)?.Label ?? channel
     };
@@ -83,6 +84,11 @@ public static class AnalysisLabels
         "RepeatedConstant" => "Konstantní i v dalším intervalu",
         "LowCompleteness" => "Málo platných vzorků",
         "ParticleMassOrder" => "Pořadí frakcí PM",
+        "StatisticalCoverage" => "Nevyhodnocené kontroly PM2,5",
+        "HampelOutlier" => "Odlehlá hodnota PM2,5",
+        "SampleFlatline" => "30 shodných vzorků PM2,5",
+        "ExcessiveNoise" => "Zvýšený šum PM2,5",
+        "CrossStationDeviation" => "Odchylka PM2,5 vůči skupině",
         "BatteryContext" => "Běh na baterii",
         _ => code
     };

@@ -14,6 +14,7 @@ public sealed class StationSnapshot
 {
     public required StationDto Station { get; init; }
     public required int Index { get; init; }
+    public StationAvailabilityDto? Availability { get; init; }
     public SensorSampleDto? Live { get; init; }
     public MeasurementDto? Aggregate { get; init; }
     public IReadOnlyList<DeviceEventDto> RecentEvents { get; init; } = [];
@@ -37,6 +38,7 @@ public sealed class LiveUpdates(
     private readonly ConcurrentDictionary<Guid, IReadOnlyList<DeviceEventDto>> events = new();
     private volatile IReadOnlyList<StationDto> stations = [];
     private volatile IReadOnlyList<SensorSampleDto> latestSamples = [];
+    private volatile StationAvailabilityDto[] availability = [];
     private HubConnection? hub;
     private DateTimeOffset lastHubAttempt = DateTimeOffset.MinValue;
     private DateTimeOffset lastSlowRefresh = DateTimeOffset.MinValue;
@@ -63,6 +65,7 @@ public sealed class LiveUpdates(
                 {
                     Station = station,
                     Index = index,
+                    Availability = availability.FirstOrDefault(a => a.StationGuid == station.StationGuid),
                     Live = samples.FirstOrDefault(sample => sample.StationGuid == station.StationGuid),
                     Aggregate = aggregates.GetValueOrDefault(station.StationGuid),
                     RecentEvents = events.GetValueOrDefault(station.StationGuid) ?? [],
@@ -143,6 +146,15 @@ public sealed class LiveUpdates(
             }
 
             latestSamples = await api.GetLatestSamplesAsync(ct);
+            try
+            {
+                availability = await api.GetAvailabilityAsync(ct);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                availability = [];
+                logger.LogDebug(ex, "Availability endpoint unavailable");
+            }
             LastSuccessfulPoll = now;
             LastError = null;
         }

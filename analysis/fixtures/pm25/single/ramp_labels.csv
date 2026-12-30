@@ -1,0 +1,2 @@
+type,station,start,end,expected
+ramp,001,2026-01-01 02:10:00+00:00,2026-01-01 02:40:00+00:00,CrossStationDeviation

@@ -1,5 +1,26 @@
 namespace MeteoStanice.Contracts.Analysis;
 
+public static class ModelModes
+{
+    public const string Forest = "iforest";
+    public const string Tree = "tree";
+    public const string Hybrid = "hybrid";
+    public const string Default = Tree;
+
+    public static bool IsValid(string mode) => mode is Forest or Tree or Hybrid;
+}
+
+public sealed record ModelFindingDto(string StationCode, DateTimeOffset Start, bool ForestAlert,
+    bool TreeEvaluated, string? ProposedKind, double? LeafShare);
+
+/// <summary>Hodina testovací části D5. Čas označuje začátek hodinového koše UTC.</summary>
+public sealed record CusumHourDto(DateTimeOffset Start, double Plus, double Minus, bool Valid, bool Alarm);
+
+public sealed record StationCusumDto(string StationCode, int TrainingHours, double Scale, bool FallbackScale,
+    int ValidHours, int AlarmHours, int AlarmStarts, DateTimeOffset? FirstAlarm, List<CusumHourDto> Hours);
+
+public sealed record CusumResultDto(double K, double Threshold, List<StationCusumDto> Stations, string? Unavailable = null);
+
 /// <summary>Vysledek vyhodnoceni dat za zvolene obdobi (GET /api/analysis).</summary>
 public sealed class AnalysisResultDto
 {
@@ -7,12 +28,21 @@ public sealed class AnalysisResultDto
 
     public DateTimeOffset To { get; set; }
 
+    public string ModelMode { get; set; } = ModelModes.Default;
+    public string? TreeVersion { get; set; }
+    public double? TreeThreshold { get; set; }
+    public int TreeIntervals { get; set; }
+    public List<ModelFindingDto> ModelFindings { get; set; } = [];
+
+    /// <summary>D5 pro PM2,5 nezávisle na vybraném modelu. Starší API pole neposílá.</summary>
+    public CusumResultDto? Cusum { get; set; }
+
     public DateTimeOffset GeneratedAt { get; set; }
 
-    /// <summary>Verze ulozeneho modelu D6, napr. iforest_v1/provozni.</summary>
+    /// <summary>Verze stromu v režimu tree, jinak verze Isolation Forest.</summary>
     public string ModelVersion { get; set; } = string.Empty;
 
-    /// <summary>Prah skore modelu D6; interval se skore nad prahem je neobvykly.</summary>
+    /// <summary>V režimu tree minimální vážený podíl třídy v listu, jinak práh skóre D6.</summary>
     public double ModelThreshold { get; set; }
 
     public List<StationAnalysisSummaryDto> Stations { get; set; } = [];

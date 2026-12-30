@@ -1,3 +1,4 @@
+using MeteoStanice.Contracts.Analysis;
 using Xunit;
 
 namespace MeteoStanice.Analysis.Tests;
@@ -82,7 +83,7 @@ public sealed class PeriodAnalysisTests : IClassFixture<PeriodAnalysisTests.Mode
         var samples = Enumerable.Range(0, 360).SelectMany(i => new[] { "A", "B" }.Take(count)
             .Select(station => Sample(i, station))).ToList();
         samples.Add(Sample(-1, "C"));
-        var result = analyzer.Analyze(samples, [], Start, Start.AddHours(1));
+        var result = analyzer.Analyze(samples, [], Start, Start.AddHours(1), mode: ModelModes.Forest);
         Assert.Empty(result.Scores);
         Assert.All(result.Stations.SelectMany(s => s.Channels), c => Assert.False(c.CrossStationAvailable));
         Assert.Contains(result.Events, e => e.Methods.Contains("D4"));
@@ -94,7 +95,7 @@ public sealed class PeriodAnalysisTests : IClassFixture<PeriodAnalysisTests.Mode
     {
         var samples = Enumerable.Range(0, 360).SelectMany(i => new[] { "A", "B", "C" }.Select(station =>
             Sample(i, station) with { Sps30Status = station == "C" ? "Error" : "OK" })).ToArray();
-        var result = analyzer.Analyze(samples, [], Start, Start.AddHours(1));
+        var result = analyzer.Analyze(samples, [], Start, Start.AddHours(1), mode: ModelModes.Forest);
         Assert.Empty(result.Scores);
         Assert.All(result.Stations.SelectMany(s => s.Channels), c =>
             Assert.Equal(!Channels.Get(c.Channel).IsParticle, c.CrossStationAvailable));
@@ -105,7 +106,7 @@ public sealed class PeriodAnalysisTests : IClassFixture<PeriodAnalysisTests.Mode
     {
         var samples = Enumerable.Range(0, 360).SelectMany(i => new[] { "A", "B", "C" }
             .Select(station => Sample(i, station))).ToArray();
-        var result = analyzer.Analyze(samples, [], Start.AddMinutes(5), Start.AddMinutes(25));
+        var result = analyzer.Analyze(samples, [], Start.AddMinutes(5), Start.AddMinutes(25), mode: ModelModes.Forest);
         Assert.Equal(3, result.Scores.Count);
         Assert.All(result.Scores, score => Assert.Equal(Start.AddMinutes(10), score.IntervalStart));
     }
@@ -120,7 +121,7 @@ public sealed class PeriodAnalysisTests : IClassFixture<PeriodAnalysisTests.Mode
                 TypicalParticleSize = 5, HumidityPercent = 97 + i % 2, TemperatureCelsius = 9 + i % 2,
                 PressureHpa = 990 + i % 2
             })).ToArray();
-        var result = analyzer.Analyze(samples, [], Start, Start.AddHours(1));
+        var result = analyzer.Analyze(samples, [], Start, Start.AddHours(1), mode: ModelModes.Forest);
         Assert.Equal(18, result.Scores.Count);
         var events = result.Events.Where(e => e.Kind == "unusual_interval").ToList();
         Assert.NotEmpty(events);

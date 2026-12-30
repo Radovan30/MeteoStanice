@@ -25,6 +25,8 @@ builder.Services.AddScoped<MeasurementQualityService>();
 builder.Services.AddScoped<StationRegistrationService>();
 builder.Services.AddScoped<SensorSampleAggregationService>();
 builder.Services.AddHostedService<SensorSampleAggregationWorker>();
+builder.Services.AddSingleton<AvailabilityWorker>();
+builder.Services.AddHostedService(provider => provider.GetRequiredService<AvailabilityWorker>());
 // Vyhodnoceni dat za obdobi (GET /api/analysis): sdileny model D6 se nacte pri prvnim vypoctu skore.
 string modelFolder = builder.Configuration["Analysis:ModelFolder"]
     ?? Path.Combine(AppContext.BaseDirectory, "Models", "iforest_v1");
@@ -94,6 +96,7 @@ app.MapGet("/api", () => Results.Ok(new
     service = "MeteoStanice.Api",
     timeUtc = DateTimeOffset.UtcNow
 }));
+app.MapGet("/api/stations/availability", (AvailabilityWorker worker) => worker.Current);
 app.MapControllers();
 app.MapHub<MeteoHub>("/hubs/meteo");
 

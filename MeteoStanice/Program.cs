@@ -59,9 +59,9 @@ namespace MeteoStanice
             NanoSensorReader sensorReader = new NanoSensorReader(sensors);
             NanoDeviceEventQueue eventQueue = new NanoDeviceEventQueue(EventQueueCapacity);
             NanoRawSampleQueue rawSampleQueue = new NanoRawSampleQueue(RawSampleQueueCapacity);
-            NanoRawSamplePersistentQueue persistentRawSampleQueue = new NanoRawSamplePersistentQueue(PersistentRawSampleQueueCapacity);
             NanoRawSampleBuilder rawSampleBuilder = new NanoRawSampleBuilder();
             NanoDeviceEventService eventService = new NanoDeviceEventService(eventQueue);
+            NanoRawSamplePersistentQueue persistentRawSampleQueue = new NanoRawSamplePersistentQueue(PersistentRawSampleQueueCapacity, eventService, identity.StationId);
             NanoUploadClient uploadClient = new NanoUploadClient();
             uploadClient.ConfigureIdentity(identity);
             uploadClient.ConfigureConfiguration(configurationStore, configuration);

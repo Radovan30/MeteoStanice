@@ -1,7 +1,10 @@
 namespace MeteoStanice.Analysis;
 
 /// <summary>Desetiminutove priznaky jedne stanice pro model D6.</summary>
-public sealed record FeatureRow(string Station, DateTimeOffset IntervalStart, float[] Values);
+public sealed record FeatureRow(string Station, DateTimeOffset IntervalStart, float[] Values)
+{
+    public float[]? TreeInputs { get; init; }
+}
 
 /// <summary>
 /// Sest priznaku za desetiminutovy interval (Python: detekce.d6_isolation_forest.features):
@@ -14,7 +17,7 @@ public static class FeatureBuilder
 
     private static readonly long BinTicks = TimeSpan.FromMinutes(10).Ticks;
 
-    public static List<FeatureRow> Build(SampleGrid grid, CrossStationResult cross, CancellationToken ct = default)
+    public static List<FeatureRow> Build(SampleGrid grid, CrossStationResult cross, CancellationToken ct = default, bool includeTree = false)
     {
         var rows = new List<FeatureRow>();
         for (int k = 0; k < grid.Stations.Length; k++)
@@ -80,7 +83,17 @@ public static class FeatureBuilder
                     continue;
                 }
 
-                rows.Add(new FeatureRow(station, new DateTimeOffset(key, TimeSpan.Zero), v.Select(x => (float)x).ToArray()));
+                float[] values = v.Select(x => (float)x).ToArray();
+                var row = new FeatureRow(station, new DateTimeOffset(key, TimeSpan.Zero), values);
+                if (includeTree && values.All(float.IsFinite))
+                {
+                    double step = NumericHelpers.NanMedian(b.Pm25.Zip(b.Pm25.Skip(1), (a, c) => Math.Abs(a - c)));
+                    double peak = b.Pm25.Where(double.IsFinite).Max();
+                    if (double.IsFinite(step))
+                        row = row with { TreeInputs = [.. values, (float)peak,
+                            (float)(peak - NumericHelpers.NanMedian(b.Pm25)), (float)step] };
+                }
+                rows.Add(row);
             }
         }
 

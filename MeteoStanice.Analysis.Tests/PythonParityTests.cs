@@ -161,6 +161,39 @@ public sealed class PythonParityTests(ITestOutputHelper output)
         Assert.DoesNotContain(run.Segments, s => s.Method == DetectionMethod.ParticleOrder);
     }
 
+    // python -m detekce.d5_cusum <export> <out> --from 2026-11-19T00:00:00 --to 2026-12-20T00:00:00
+    [ExportFact]
+    public void CusumMatchesPythonFor31Days()
+    {
+        var from = new DateTimeOffset(2026, 11, 19, 0, 0, 0, TimeSpan.Zero);
+        var samples = ExportReader.ReadSamples(Environment.GetEnvironmentVariable("METEO_TEST_DATA")!, from);
+        samples.RemoveAll(s => s.MeasuredAt >= from.AddDays(31));
+        var grid = SampleGrid.Build(samples);
+        var d5 = CusumDetector.Evaluate(grid);
+        Assert.Equal(3, d5.Stations.Count);
+        Assert.Equal([311, 348, 334], d5.Stations.Select(s => s.AlarmHours));
+        Assert.Equal([3, 3, 5], d5.Stations.Select(s => s.AlarmStarts));
+        Assert.All(d5.Stations, s => Assert.Equal(358, s.ValidHours));
+        double[] scales = [0.016998701990088343, 0.03263063366427424, 0.019302390174745523];
+        for (int i = 0; i < 3; i++)
+            Assert.Equal(scales[i], d5.Stations[i].Scale, 10);
+
+        if (Environment.GetEnvironmentVariable("METEO_D5_CSV") is not { Length: > 0 } file) return;
+        var rows = File.ReadLines(file).Skip(1).Select(line => line.Split(','))
+            .ToDictionary(c => ExportReader.Time(c[0]));
+        for (int i = 0; i < 3; i++)
+        {
+            Assert.Equal(372, d5.Stations[i].Hours.Count);
+            foreach (var hour in d5.Stations[i].Hours)
+            {
+                var row = rows[hour.Start];
+                Assert.Equal(bool.Parse(row[3 * i + 3]), hour.Alarm);
+                Assert.InRange(Math.Abs(double.Parse(row[3 * i + 1], CultureInfo.InvariantCulture) - hour.Plus), 0, 0.000501);
+                Assert.InRange(Math.Abs(double.Parse(row[3 * i + 2], CultureInfo.InvariantCulture) - hour.Minus), 0, 0.000501);
+            }
+        }
+    }
+
     private static DetectionRun RunOnExport()
     {
         string folder = Environment.GetEnvironmentVariable("METEO_TEST_DATA")!;

@@ -1,5 +1,9 @@
 # Analytická část
 
+## Trénink modelů PM2,5
+
+[Spuštění, vstupní data, složky modelů a metriky](TRENOVANI.md). Spouštěč `Train-Models.ps1` nabízí volby `tree`, `iforest` a `both`. Pro libovolné časové období použijte `train_models.py`.
+
 ## Společný experiment D1–D7
 
 Ze složky analysis po instalaci requirements.txt spusť oba příkazy nad stejným exportem:

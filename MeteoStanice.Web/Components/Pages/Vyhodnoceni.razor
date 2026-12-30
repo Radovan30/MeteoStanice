@@ -21,6 +21,14 @@
         <label class="form-label small mb-0" for="do">Do</label>
         <input id="do" type="datetime-local" class="form-control form-control-sm" required value="@toLocal" @onchange="e => SetDate(e, false)" />
     </div>
+    <div>
+        <label class="form-label small mb-0" for="model">Model PM2,5</label>
+        <select id="model" class="form-select form-select-sm" @bind="mode" @bind:after="ModelChanged" disabled="@running">
+            <option value="@ModelModes.Tree">Rozhodovací strom · s učitelem (experiment)</option>
+            <option value="@ModelModes.Forest">Isolation Forest · bez učitele</option>
+            <option value="@ModelModes.Hybrid">Oba modely (experiment)</option>
+        </select>
+    </div>
     <div class="btn-group btn-group-sm align-self-end" role="group" aria-label="Rychlá volba období">
         <button type="button" class="btn btn-outline-secondary" @onclick="() => Last(TimeSpan.FromHours(24))">24 h</button>
         <button type="button" class="btn btn-outline-secondary" @onclick="() => Last(TimeSpan.FromDays(3))">3 dny</button>
@@ -47,7 +55,7 @@
 
 @if (running)
 {
-    <p class="text-muted">Výpočet běží v backendu (D1–D4 pro všechny veličiny, D7, chyby senzorů, napájení a model D6), u delšího období trvá řádově sekundy až desítky sekund.</p>
+    <p class="text-muted">Výpočet běží v backendu (D1–D4 pro všechny veličiny, D5 pro PM2,5, D7, chyby senzorů, napájení a vybraný model PM2,5), u delšího období trvá řádově sekundy až desítky sekund.</p>
 }
 
 @if (error is not null)
@@ -75,6 +83,10 @@
         </ul>
     }
 
+    @if (result.TreeVersion != null && (view == SummaryView || view == "pm25"))
+    {
+        <ModelFindings @key="result" Result="result" />
+    }
     <div class="view-tabs" role="tablist" aria-label="Zobrazená veličina">
         <button type="button" role="tab" class="view-tab @(view == SummaryView ? "on" : "")" aria-selected="@(view == SummaryView ? "true" : "false")"
                 @onclick="() => SetView(SummaryView)">
@@ -110,8 +122,11 @@
                         <th title="10s vzorky s neplatným čtením senzoru: SHT40 / BMP280 / SPS30">Chyby čtení SHT40 / BMP280 / SPS30</th>
                         <th title="Vzorky, kde neplatí PM1 ≤ PM2,5 ≤ PM4 ≤ PM10">Pořadí PM</th>
                         <th title="Příznaky uložené při tvorbě 10min průměrů (MeteoStanice.Quality)">Příznaky agregace</th>
-                        <th>Neobvyklé intervaly (D6)</th>
-                        <th>Max. skóre D6</th>
+                        @if (result.ModelMode != ModelModes.Tree)
+                        {
+                            <th>Neobvyklé intervaly (D6)</th>
+                            <th>Max. skóre D6</th>
+                        }
                     </tr>
                 </thead>
                 <tbody>
@@ -130,8 +145,11 @@
                             </td>
                             <td class="num @(row.ParticleOrderViolations > 0 ? "cell-bad" : "")">@row.ParticleOrderViolations</td>
                             <td class="num">@row.QualityFlagCount</td>
-                            <td class="num">@(row.MaxScore.HasValue ? row.UnusualIntervals.ToString() : "–")</td>
-                            <td class="num">@Measures.Format(row.MaxScore, 3)</td>
+                            @if (result.ModelMode != ModelModes.Tree)
+                            {
+                                <td class="num">@(row.MaxScore.HasValue ? row.UnusualIntervals.ToString() : "–")</td>
+                                <td class="num">@Measures.Format(row.MaxScore, 3)</td>
+                            }
                         </tr>
                     }
                 </tbody>
@@ -216,6 +234,11 @@
                 </tbody>
             </table>
         </div>
+    }
+
+    @if (result.Cusum is { } d5 && (view == SummaryView || view == "pm25"))
+    {
+        <CusumResults @key="result" Data="d5" />
     }
 
     <h2 class="h5 mt-3">Co se v datech děje</h2>
@@ -370,14 +393,15 @@
     }
 
     <h2 class="h5 mt-3">Příznaky z kontroly při agregaci</h2>
+    <a href="@FlagHistory.PeriodLink(result.From, result.To)">Zobrazit jednotlivé záznamy za stejné období</a>
     @if (CurrentQualityFlags.Count == 0)
     {
-        <p class="text-muted small">Kontrola 10min průměrů (MeteoStanice.Quality) v tomto pohledu nic neoznačila.</p>
+        <p class="text-muted small">Pro zvolené období nejsou u agregátů uloženy příznaky. U starších dat se nové kontroly nemusely provést.</p>
     }
     else
     {
         <p class="text-muted small">
-            Příznaky uložené v databázi při tvorbě 10min průměrů (pevné prahy nad průměry, nikoli nad 10s vzorky). Doplňují detektory výše, nejsou s nimi sloučené.
+            Server ukládá k desetiminutovým agregátům výsledky pravidel i statistických kontrol vzorků PM2,5. Časy označují konec intervalu. Zpětná analýza výše používá vlastní okna a prahy.
         </p>
         <div class="table-responsive">
             <table class="table table-sm table-bordered summary-table">
@@ -434,6 +458,16 @@
     private static readonly string[] LocalFormats = [LocalFormat, LocalFormat + ":ss"];
     private string fromLocal = "";
     private string toLocal = "";
+    private string mode = ModelModes.Default;
+    private void ModelChanged()
+    {
+        CancelRun();
+        CancelDetail();
+        ResetJournal();
+        result = null;
+        selectedEvent = null;
+        view = SummaryView;
+    }
     private bool running;
     private string? error;
     private string? chartNote;
@@ -525,9 +559,11 @@
     }
 
     private List<QualityGroup> QualityGroups => CurrentQualityFlags
-        .GroupBy(item => (item.StationCode, item.Channel, item.Check, item.Severity))
+        .GroupBy(item => (item.StationCode, item.Channel, item.Check, item.Severity, item.Message))
         .Select(group => new QualityGroup(group.Key.StationCode, group.Key.Channel, group.Key.Check, group.Key.Severity, group.Count(),
-            group.Min(item => item.IntervalEnd), group.Max(item => item.IntervalEnd), group.First().Message))
+            group.Min(item => item.IntervalEnd), group.Max(item => item.IntervalEnd), group.Key.Check == "StatisticalCoverage"
+                ? string.Join(", ", group.Key.Message.Split(", ").Select(AnalysisLabels.QualityCheck))
+                : group.Key.Message))
         .OrderBy(group => group.StationCode)
         .ThenByDescending(group => group.Count)
         .ToList();
@@ -666,11 +702,17 @@
 
         try
         {
-            (AnalysisResultDto? analysis, string? apiError) = await Api.GetAnalysisAsync(from, to, targets.Select(s => s.StationCode), ct);
+            (AnalysisResultDto? analysis, string? apiError) = await Api.GetAnalysisAsync(from, to, targets.Select(s => s.StationCode), ct, mode);
             ct.ThrowIfCancellationRequested();
             if (analysis is null)
             {
                 error = apiError ?? "Vyhodnocení se nepodařilo.";
+                return;
+            }
+
+            if (analysis.ModelMode != mode || mode != ModelModes.Forest && analysis.TreeVersion == null)
+            {
+                error = "API nepodporuje zvolený model. Ověřte verzi backendu.";
                 return;
             }
 

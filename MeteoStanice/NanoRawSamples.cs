@@ -81,7 +81,7 @@ namespace MeteoStanice
             return true;
         }
 
-        private static long SequenceFromUtc(DateTime utcTimestamp)
+        internal static long SequenceFromUtc(DateTime utcTimestamp)
         {
             return ((long)utcTimestamp.Year * 10000000000L)
                 + ((long)utcTimestamp.Month * 100000000L)
@@ -238,11 +238,16 @@ namespace MeteoStanice
     /// Flash-backed fixed-record ring buffer checkpointed before HTTP upload.
     /// Record layout version 2 stores measured values as 32-bit floats (the sensors
     /// do not deliver more precision) so that SPS30 number concentrations fit into
-    /// a smaller record than version 1. A file with another version is recreated.
+    /// a smaller record than version 1. An unreadable file is left intact for recovery.
     /// </summary>
     public sealed class NanoRawSamplePersistentQueue
     {
-        private const string QueuePath = @"I:\meteo.samples.queue";
+        private readonly string _queuePath;
+        private readonly NanoDeviceEventService _events;
+        private readonly string _stationId;
+        private bool _ready;
+        private bool _reported;
+        private bool _readBlocked;
         private const int FileMagic = 0x4D535131;
         private const int FileVersion = 2;
         private const int HeaderSize = 24;
@@ -254,8 +259,14 @@ namespace MeteoStanice
         private int _count;
         private int _droppedCount;
 
-        public NanoRawSamplePersistentQueue(int capacity)
+        public NanoRawSamplePersistentQueue(int capacity, NanoDeviceEventService events, string stationId)
+            : this(capacity, events, stationId, @"I:\meteo.samples.queue") { }
+
+        internal NanoRawSamplePersistentQueue(int capacity, NanoDeviceEventService events, string stationId, string path)
         {
+            _queuePath = path;
+            _events = events;
+            _stationId = stationId;
             _capacity = capacity;
             Initialize();
         }
@@ -293,10 +304,18 @@ namespace MeteoStanice
 
             lock (_syncRoot)
             {
+                if (!_ready || _readBlocked) return 0;
+                int oldHead = _head;
+                int oldCount = _count;
+                int oldDropped = _droppedCount;
                 try
                 {
-                    using (FileStream stream = new FileStream(QueuePath, FileMode.OpenOrCreate, FileAccess.ReadWrite))
+                    using (FileStream stream = new FileStream(_queuePath, FileMode.Open, FileAccess.ReadWrite))
                     {
+                        // Never extend a truncated queue across missing slots before checking them.
+                        int end = _head + _count;
+                        if (end > _capacity) end = _capacity;
+                        if (_count > 0 && stream.Length < HeaderSize + end * RecordSize) return 0;
                         int stored = 0;
                         while (stored < count && stored < samples.Length)
                         {
@@ -326,48 +345,111 @@ namespace MeteoStanice
                 }
                 catch (Exception exception)
                 {
+                    _head = oldHead;
+                    _count = oldCount;
+                    _droppedCount = oldDropped;
                     Debug.WriteLine("Raw flash queue zapis selhal: " + exception.Message);
                     return 0;
                 }
             }
         }
 
+        // A successful Read can return only part of the requested data.
+        internal static bool ReadFully(Stream stream, byte[] buffer)
+        {
+            int offset = 0;
+            while (offset < buffer.Length)
+            {
+                int n = stream.Read(buffer, offset, buffer.Length - offset);
+                if (n <= 0) return false;
+                offset += n;
+            }
+            return true;
+        }
+
+        private void ReportFault(string message)
+        {
+            Debug.WriteLine("Raw flash queue: " + message);
+            if (_reported || _events == null) return;
+            _reported = true;
+            _events.ReportTransition(_stationId, DeviceEventSeverity.Warning, DeviceEventCategory.Storage,
+                DeviceEventCode.LocalRecordCorrupted, "RawQueue", message);
+        }
+
         public int CopyOldest(NanoRawSample[] target, int maximum)
         {
-            if (target == null || maximum < 1)
-            {
-                return 0;
-            }
-
+            if (target == null || maximum < 1) return 0;
             lock (_syncRoot)
             {
-                try
+                if (!_ready || _count == 0) return 0;
+                int copied = 0;
+                long missingLength = -1;
+                // Reopen on each retry. A short read alone never proves that data is missing.
+                for (int attempt = 0; attempt < 3; attempt++)
                 {
-                    using (FileStream stream = new FileStream(QueuePath, FileMode.Open, FileAccess.Read))
+                    try
                     {
-                        int copied = 0;
-                        while (copied < maximum && copied < target.Length && copied < _count)
+                        using (FileStream stream = new FileStream(_queuePath, FileMode.Open, FileAccess.Read))
                         {
-                            int index = (_head + copied) % _capacity;
-                            stream.Seek(HeaderSize + (index * RecordSize), SeekOrigin.Begin);
                             byte[] record = new byte[RecordSize];
-                            if (stream.Read(record, 0, record.Length) != record.Length)
+                            long length = stream.Length;
+                            while (copied < maximum && copied < target.Length && copied < _count)
                             {
-                                throw new Exception("neuplny zaznam");
+                                int index = (_head + copied) % _capacity;
+                                int pos = HeaderSize + index * RecordSize;
+                                if (length < pos + RecordSize)
+                                {
+                                    if (copied > 0) return copied;
+                                    if (length < HeaderSize || (attempt > 0 && length != missingLength))
+                                        throw new Exception("nestala delka souboru");
+                                    // Confirm the file really ends there before advancing the header.
+                                    stream.Seek(length, SeekOrigin.Begin);
+                                    if (stream.Read(record, 0, 1) != 0)
+                                        throw new Exception("nesouhlasi delka souboru");
+                                    missingLength = length;
+                                    break;
+                                }
+                                stream.Seek(pos, SeekOrigin.Begin);
+                                if (!ReadFully(stream, record)) throw new Exception("neuplny zaznam");
+                                NanoRawSample sample = ReadSample(record);
+                                if (sample.SequenceNumber != NanoRawSampleBuilder.SequenceFromUtc(sample.SampledAt))
+                                    throw new Exception("nesouhlasi cas a cislo vzorku");
+                                target[copied++] = sample;
+                                _readBlocked = false;
                             }
-
-                            target[copied] = ReadSample(record);
-                            copied++;
+                            if (copied > 0) return copied;
                         }
-
-                        return copied;
+                    }
+                    catch (Exception exception)
+                    {
+                        missingLength = -1;
+                        if (copied > 0) return copied;
+                        if (attempt == 2)
+                        {
+                            _readBlocked = true;
+                            ReportFault("Cteni selhalo, index=" + _head + ", fronta zachovana: " + exception.Message);
+                            return 0;
+                        }
                     }
                 }
-                catch (Exception exception)
+
+                // Three opens confirmed EOF. Only the physical suffix is absent.
+                // Keep all wrapped records at the start of the file.
+                int missing = _capacity - _head;
+                if (missing > _count) missing = _count;
+                int first = _head;
+                _droppedCount += missing;
+                if (RemoveOldest(missing) != missing)
                 {
-                    Debug.WriteLine("Raw flash queue cteni selhalo: " + exception.Message);
+                    _droppedCount -= missing;
+                    _readBlocked = true;
+                    ReportFault("Nelze ulozit opravu hlavicky, index=" + first);
                     return 0;
                 }
+                _readBlocked = false;
+                ReportFault("Zkracena fronta, index=" + first + ", delka=" + missingLength
+                    + ", nekompletnich slotu=" + missing + ", zbyva=" + _count);
+                return 0;
             }
         }
 
@@ -385,6 +467,8 @@ namespace MeteoStanice
                 int oldCount = _count;
                 _head = (_head + removed) % _capacity;
                 _count -= removed;
+                // Reuse the start of the file when empty, including after a truncated tail.
+                if (_count == 0) _head = 0;
 
                 if (!SaveHeader())
                 {
@@ -403,16 +487,20 @@ namespace MeteoStanice
             {
                 try
                 {
-                    if (!File.Exists(QueuePath))
+                    if (!File.Exists(_queuePath))
                     {
-                        ResetFile();
+                        using (FileStream fresh = new FileStream(_queuePath, FileMode.CreateNew, FileAccess.ReadWrite))
+                        {
+                            WriteHeader(fresh);
+                        }
+                        _ready = true;
                         return;
                     }
 
-                    using (FileStream stream = new FileStream(QueuePath, FileMode.Open, FileAccess.Read))
+                    using (FileStream stream = new FileStream(_queuePath, FileMode.Open, FileAccess.Read))
                     {
                         byte[] header = new byte[HeaderSize];
-                        if (stream.Read(header, 0, header.Length) != header.Length)
+                        if (!ReadFully(stream, header))
                         {
                             throw new Exception("neuplna hlavicka");
                         }
@@ -434,24 +522,14 @@ namespace MeteoStanice
                         _droppedCount = dropped;
                     }
 
+                    _ready = true;
                     Debug.WriteLine("Raw flash queue obnovena, count=" + _count + "/" + _capacity + ".");
                 }
                 catch (Exception exception)
                 {
-                    Debug.WriteLine("Raw flash queue je poskozena, vytvarim novou: " + exception.Message);
-                    ResetFile();
+                    _ready = false;
+                    ReportFault("Hlavicka nedostupna, soubor zachovan: " + exception.Message);
                 }
-            }
-        }
-
-        private void ResetFile()
-        {
-            _head = 0;
-            _count = 0;
-            _droppedCount = 0;
-            using (FileStream stream = new FileStream(QueuePath, FileMode.Create, FileAccess.ReadWrite))
-            {
-                WriteHeader(stream);
             }
         }
 
@@ -459,7 +537,7 @@ namespace MeteoStanice
         {
             try
             {
-                using (FileStream stream = new FileStream(QueuePath, FileMode.OpenOrCreate, FileAccess.ReadWrite))
+                using (FileStream stream = new FileStream(_queuePath, FileMode.Open, FileAccess.ReadWrite))
                 {
                     WriteHeader(stream);
                 }
@@ -610,18 +688,17 @@ namespace MeteoStanice
                 return 0;
             }
 
-            CheckpointRamQueue(false);
-
             NanoRawSample[] batch = new NanoRawSample[maximum];
             if (_persistentQueue.Count > 0)
             {
                 int persistedCount = _persistentQueue.CopyOldest(batch, maximum);
                 if (persistedCount == 0)
                 {
-                    CheckpointRamQueue(true);
-                    return 0;
+                    // Preserve ambiguous flash records. Live sampling must still work.
+                    return UploadRam(batch, maximum);
                 }
 
+                CheckpointRamQueue(false);
                 _client.SetQueueDiagnostics(_queue.Count + _persistentQueue.Count, _queue.DroppedCount, _persistentQueue.DroppedCount, _rejectedCount);
                 if (!_client.UploadSamples(batch, persistedCount))
                 {
@@ -641,15 +718,18 @@ namespace MeteoStanice
                 return _persistentQueue.RemoveOldest(persistedCount);
             }
 
-            // No backlog in flash: send the fresh samples straight from RAM (normally one sample
-            // every 10 s). The flash is written only when the upload fails, which keeps flash wear low.
+            return UploadRam(batch, maximum);
+        }
+
+        private int UploadRam(NanoRawSample[] batch, int maximum)
+        {
             int ramCount = _queue.CopyOldest(batch, maximum);
             if (ramCount == 0)
             {
                 return 0;
             }
 
-            _client.SetQueueDiagnostics(_queue.Count, _queue.DroppedCount, _persistentQueue.DroppedCount, _rejectedCount);
+            _client.SetQueueDiagnostics(_queue.Count + _persistentQueue.Count, _queue.DroppedCount, _persistentQueue.DroppedCount, _rejectedCount);
             if (!_client.UploadSamples(batch, ramCount))
             {
                 if (_client.LastUploadRejected)
@@ -679,6 +759,10 @@ namespace MeteoStanice
                 return;
             }
 
+            // Do not move the head of a batch that is about to be acknowledged.
+            int free = _persistentQueue.Capacity - _persistentQueue.Count;
+            if (checkpointCount > free) checkpointCount = free;
+            if (checkpointCount < 1) return;
             NanoRawSample[] samples = new NanoRawSample[checkpointCount];
             int copied = _queue.CopyOldest(samples, checkpointCount);
             int persisted = _persistentQueue.EnqueueBatch(samples, copied);

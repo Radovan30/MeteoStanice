@@ -17,7 +17,7 @@
             {
                 <div class="journal-fields">
                     <label>Stanice
-                        <select required class="form-select form-select-sm" @bind="station">
+                        <select required class="form-select form-select-sm" @bind="station" @bind:after="Changed">
                             <option value="">Vyberte stanici</option>
                             @foreach (var s in Stations)
                             {
@@ -35,13 +35,18 @@
                         </select>
                     </label>
                     <label>Začátek
-                        <input type="datetime-local" step="1" class="form-control form-control-sm" required @bind="start" />
+                        <input type="datetime-local" step="1" class="form-control form-control-sm" required @bind="start" @bind:after="Changed" />
                     </label>
                     <label>Konec (volitelný)
-                        <input type="datetime-local" step="1" class="form-control form-control-sm" disabled="@ongoing" @bind="end" />
+                        <input type="datetime-local" step="1" class="form-control form-control-sm" disabled="@ongoing" @bind="end" @bind:after="Changed" />
                     </label>
                 </div>
-                <label class="journal-toggle"><input type="checkbox" @bind="ongoing" /> Zásah stále probíhá</label>
+                <RepeatedHour Label="Začátek" Local="start" @bind-Instant="exactStart" @bind-Instant:after="Changed" />
+                @if (!ongoing)
+                {
+                    <RepeatedHour Label="Konec" Local="end" @bind-Instant="exactEnd" @bind-Instant:after="Changed" />
+                }
+                <label class="journal-toggle"><input type="checkbox" @bind="ongoing" @bind:after="Changed" /> Zásah stále probíhá</label>
                 <div class="small text-muted mb-2">Časy jsou místní. Bez konce a bez zaškrtnutí se uloží bod v čase.</div>
                 <label class="d-block mb-2">Název zásahu
                     <input class="form-control form-control-sm" required maxlength="160" placeholder="Např. výměna senzoru SPS30" @bind="title" @bind:event="oninput" />
@@ -62,6 +67,18 @@
             @if (Admin)
             {
                 <p class="small text-danger mt-2">Změna referenční anomálie může ovlivnit výsledky vyhodnocení. Vyžaduje administrátorský klíč.</p>
+            }
+            @if (Draft is not null)
+            {
+                <p class="small text-muted">Jde o návrh z automatické kontroly. Příčinu ověřte před označením referenční anomálie.</p>
+                @if (overlapWarning is not null)
+                {
+                    <div class="alert alert-warning small">
+                        @overlapWarning
+                        <label class="d-block"><input type="checkbox" @bind="confirmedOverlap" /> Přesto uložit další záznam</label>
+                    </div>
+                }
+                else if (!changed && OverlapNote is not null) { <p class="alert alert-warning small">@OverlapNote</p> }
             }
             <div class="journal-tools align-items-end mt-3">
                 <label>@(Admin ? "Administrátorský klíč" : "Heslo deníku")
@@ -84,6 +101,8 @@
 @code {
     [Parameter, EditorRequired] public IReadOnlyList<StationDto> Stations { get; set; } = [];
     [Parameter] public StationAnnotationDto? Original { get; set; }
+    [Parameter] public string? OverlapNote { get; set; }
+    [Parameter] public StationAnnotationDto? Draft { get; set; }
     [Parameter] public bool Deleting { get; set; }
     [Parameter] public EventCallback Cancelled { get; set; }
     [Parameter] public EventCallback Saved { get; set; }
@@ -99,21 +118,24 @@
 
     protected override void OnInitialized()
     {
-        if (Original is null)
+        var initial = Original ?? Draft;
+        if (initial is null)
         {
             start = Times.NowLocal();
             return;
         }
-        station = Original.StationGuid?.ToString() ?? "all";
-        category = Original.Category;
-        title = Original.Title;
-        description = Original.Description;
-        channels = Original.AffectedChannels;
-        author = Original.Author;
-        anomaly = Original.IsAnomaly;
-        ongoing = Original.EndsAt is null;
-        start = Times.ToLocal(Original.StartsAt).DateTime;
-        end = Original.EndsAt is { } to && to != Original.StartsAt ? Times.ToLocal(to).DateTime : null;
+        exactStart = initial.StartsAt;
+        exactEnd = initial.EndsAt;
+        station = initial.StationGuid?.ToString() ?? "all";
+        category = initial.Category;
+        title = initial.Title;
+        description = initial.Description;
+        channels = initial.AffectedChannels;
+        author = initial.Author;
+        anomaly = Original?.IsAnomaly == true;
+        ongoing = initial.EndsAt is null;
+        start = Times.ToLocal(initial.StartsAt).DateTime;
+        end = initial.EndsAt is { } to && to != initial.StartsAt ? Times.ToLocal(to).DateTime : null;
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -130,8 +152,33 @@
         error = null;
     }
 
-    private DateTimeOffset ToInstant(DateTime local, DateTimeOffset? previous) =>
-        previous is { } value && Times.ToLocal(value).DateTime == local ? value : Times.FromLocal(local);
+    private DateTimeOffset? exactStart, exactEnd;
+    private bool changed, confirmedOverlap;
+    private string? overlapWarning, fingerprint;
+
+    private void Changed()
+    {
+        changed = true;
+        overlapWarning = fingerprint = null;
+        confirmedOverlap = false;
+    }
+
+    private async Task<bool> ConfirmOverlapAsync(StationAnnotationRequest request, CancellationToken ct)
+    {
+        var current = new StationAnnotationDto {
+            StationGuid = request.StationGuid, StartsAt = request.StartsAt, EndsAt = request.EndsAt
+        };
+        var entries = await Api.GetJournalAsync(ct);
+        var matches = entries.Where(a => FlagHistory.Overlaps(a, current)).OrderBy(a => a.Id).ToList();
+        if (matches.Count == 0) return true;
+        var key = string.Join("|", matches.Select(a => $"{a.Id}:{a.UpdatedAt?.UtcTicks}"));
+        if (confirmedOverlap && fingerprint == key) return true;
+        confirmedOverlap = false;
+        fingerprint = key;
+        overlapWarning = $"V deníku se překrývá {matches.Count} záznamů. " +
+            string.Join(" · ", matches.Take(3).Select(a => a.Title));
+        return false;
+    }
 
     private async Task SaveAsync()
     {
@@ -143,8 +190,8 @@
             if (station.Length == 0) { error = "Vyberte stanici."; return; }
             if (start is null) { error = "Vyplňte začátek zásahu."; return; }
             if (string.IsNullOrWhiteSpace(title)) { error = "Vyplňte název zásahu."; return; }
-            var from = ToInstant(start.Value, Original?.StartsAt);
-            DateTimeOffset? to = ongoing ? null : end is null ? from : ToInstant(end.Value, Original?.EndsAt);
+            var from = Times.Resolve(start.Value, exactStart);
+            DateTimeOffset? to = ongoing ? null : end is null ? from : Times.Resolve(end.Value, exactEnd);
             if (to < from || Times.ToLocal(from).DateTime != start || (!ongoing && end.HasValue && Times.ToLocal(to!.Value).DateTime != end))
             {
                 error = "Zkontrolujte místní čas. Konec nesmí být před začátkem zásahu.";
@@ -158,9 +205,22 @@
             };
         }
         saving = true;
+        error = null;
         var ct = lifetime.Token;
         try
         {
+            if (Draft is not null && entry is not null)
+            {
+                try
+                {
+                    if (!await ConfirmOverlapAsync(entry, ct)) return;
+                }
+                catch (Exception) when (!ct.IsCancellationRequested)
+                {
+                    error = "Překryv v deníku se nepodařilo ověřit. Záznam nebyl odeslán.";
+                    return;
+                }
+            }
             error = Deleting
                 ? await Api.DeleteJournalEntryAsync(Original!, password, ct)
                 : await Api.SaveJournalEntryAsync(Original, entry!, password, ct);

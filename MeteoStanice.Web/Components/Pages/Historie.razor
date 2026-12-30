@@ -1,0 +1,252 @@
+@page "/historie"
+@implements IDisposable
+@inject MeteoApiClient Api
+@inject TimeDisplay Times
+@inject IJSRuntime JS
+
+<PageTitle>Historie anomálií – Meteo stanice</PageTitle>
+
+<div class="page-head">
+    <h1>Historie anomálií</h1>
+    <button class="btn btn-sm btn-outline-primary" disabled="@(busy || visible.Count == 0 || exporting)" @onclick="Export">
+        @(exporting ? "Připravuji CSV…" : $"Stáhnout CSV ({visible.Count})")
+    </button>
+</div>
+<p class="text-muted small">Každý řádek odpovídá jednomu uloženému příznaku desetiminutového agregátu. Výběr zahrnuje konce intervalů po čase Od až do času Do včetně. Při opravě agregátu se mohou příznaky změnit.</p>
+<fieldset disabled="@busy" class="eval-form mb-2">
+    <label>Od
+        <input type="datetime-local" class="form-control form-control-sm" @bind="from" @bind:after="Invalidate" />
+    </label>
+    <label>Do
+        <input type="datetime-local" class="form-control form-control-sm" @bind="to" @bind:after="Invalidate" />
+    </label>
+    <RepeatedHour Label="Od" Local="from" @bind-Instant="exactFrom" @bind-Instant:after="Invalidate" />
+    <RepeatedHour Label="Do" Local="to" @bind-Instant="exactTo" @bind-Instant:after="Invalidate" />
+    <div class="btn-group btn-group-sm align-self-end">
+        @foreach (int days in new[] { 1, 7, 31 })
+        {
+            <button type="button" class="btn btn-outline-secondary" @onclick="() => Last(days)">@(days == 1 ? "24 h" : $"{days} dní")</button>
+        }
+    </div>
+    <button type="button" class="btn btn-sm btn-primary align-self-end" @onclick="Load">@(busy ? "Načítám…" : "Načíst záznamy")</button>
+</fieldset>
+@if (error != null) { <p class="alert alert-danger" role="alert">@error</p> }
+@if (saved) { <p class="alert alert-success" role="status">Záznam byl uložen. <a href="denik">Otevřít deník</a></p> }
+@if (loaded)
+{
+    <div class="filters">
+        <label>Stanice
+            <select class="form-select form-select-sm" @bind="station" @bind:after="Apply">
+                <option value="">Všechny stanice</option>
+                @foreach (var code in stations.Select(s => s.StationCode).Union(rows.Select(r => r.StationCode)).Append(station).Where(s => s.Length > 0).Distinct().Order())
+                { <option value="@(code)">@(code)</option> }
+            </select>
+        </label>
+        <label>Kontrola
+            <select class="form-select form-select-sm" @bind="check" @bind:after="Apply">
+                <option value="">Všechny kontroly</option>
+                @foreach (var key in rows.Select(r => r.Check).Append(check).Where(s => s.Length > 0).Distinct().OrderBy(AnalysisLabels.QualityCheck))
+                { <option value="@key">@AnalysisLabels.QualityCheck(key)</option> }
+            </select>
+        </label>
+        <label>Závažnost
+            <select class="form-select form-select-sm" @bind="severity" @bind:after="Apply">
+                <option value="">Všechny úrovně</option>
+                @foreach (var level in rows.Select(r => r.Severity).Append(severity).Where(s => s.Length > 0).Distinct().Order())
+                { <option value="@level">@AnalysisLabels.Severity(level)</option> }
+            </select>
+        </label>
+        <label>Veličina nebo senzor
+            <select class="form-select form-select-sm" @bind="channel" @bind:after="Apply">
+                <option value="">Všechny kanály</option>
+                @foreach (var c in rows.Select(r => r.Channel).Append(channel).Where(s => s.Length > 0).Distinct().Order())
+                { <option value="@c">@AnalysisLabels.Target(c)</option> }
+            </select>
+        </label>
+        <button class="btn btn-sm btn-link" @onclick="Clear">Zrušit filtry</button>
+    </div>
+    @if (visible.Count == 0)
+    {
+        <div class="alert alert-light border mt-3">
+            @(rows.Count == 0 ? "Za toto období nejsou uloženy příznaky. U starších dat se nové kontroly nemusely provést." : "Filtrům neodpovídá žádný příznak.")
+        </div>
+    }
+    else
+    {
+        <div class="d-flex align-items-center gap-2 my-3 flex-wrap">
+            <strong class="me-auto" role="status">Záznamy @(page * Size + 1)–@Math.Min((page + 1) * Size, visible.Count) z @visible.Count</strong>
+            <button class="btn btn-outline-secondary btn-sm" disabled="@(page == 0)" @onclick="() => Move(-1)">Předchozí</button>
+            <button class="btn btn-outline-secondary btn-sm" disabled="@((page+1)*Size >= visible.Count)" @onclick="() => Move(1)">Další</button>
+        </div>
+        <div class="table-responsive">
+            <table class="table table-sm align-middle flag-table">
+                <thead><tr><th>Interval · místní čas</th><th>Stanice</th><th>Kontrola a kanál</th><th>Závažnost</th><th>Podrobnosti</th><th>Akce</th></tr></thead>
+                <tbody>
+                    @foreach (var item in visible.Skip(page * Size).Take(Size))
+                    {
+                        var target = stations.FirstOrDefault(s => s.StationCode == item.StationCode);
+                        var open = item == active;
+                        <tr @key="item" class="@(open ? "table-active" : "")">
+                            <td class="text-nowrap">@Local(item.IntervalEnd.AddMinutes(-10))<br />– @Local(item.IntervalEnd)</td>
+                            <td>@item.StationCode</td>
+                            <td><strong>@AnalysisLabels.QualityCheck(item.Check)</strong><br />@AnalysisLabels.Target(item.Channel)</td>
+                            <td><span class="badge @Badge(item.Severity)">@AnalysisLabels.Severity(item.Severity)</span></td>
+                            <td>@FlagHistory.Message(item)</td>
+                            <td>
+                                <div class="d-flex gap-1">
+                                    <button class="btn btn-sm btn-outline-primary" disabled="@(target is null)" aria-expanded="@open" @onclick="() => Toggle(item)">@(open ? "Skrýt" : "Graf")</button>
+                                    <button class="btn btn-sm btn-outline-secondary" disabled="@(target is null || preparing)" @onclick="() => Prepare(item, target!)">Deník</button>
+                                </div>
+                            </td>
+                        </tr>
+                        @if (open)
+                        {
+                            <tr><td colspan="6">
+                                <HistoryChart @key="item" Flag="item" Station="@(target!)" Stations="stations" />
+                            </td></tr>
+                        }
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+}
+@if (draft != null)
+{
+    <JournalEntryForm Stations="stations" Draft="draft" OverlapNote="overlap" Cancelled="Close" Saved="AfterSave" />
+}
+
+@code {
+    [SupplyParameterFromQuery(Name = "stanice")] public string? StationQuery { get; set; }
+    [SupplyParameterFromQuery(Name = "od")] public long? StartQuery { get; set; }
+    [SupplyParameterFromQuery(Name = "do")] public long? EndQuery { get; set; }
+
+    private const int Size = 25;
+    private readonly CancellationTokenSource lifetime = new();
+    private List<AnalysisQualityFlagDto> rows = [], visible = [];
+    private List<StationDto> stations = [];
+    private AnalysisQualityFlagDto? active;
+    private StationAnnotationDto? draft;
+    private DateTime? from, to;
+    private DateTimeOffset? exactFrom, exactTo;
+    private string? error, overlap;
+    private int page, version;
+    private string station = "", check = "", channel = "", severity = "";
+    private bool loaded, busy, saved, exporting, preparing;
+
+    private string Local(DateTimeOffset t) => Times.ToLocal(t).ToString("d. M. yyyy HH:mm zzz", Measures.Czech);
+    private static string Badge(string severity) => severity.ToLowerInvariant() switch
+    {
+        "warning" => "text-bg-warning", "error" or "critical" => "text-bg-danger", _ => "text-bg-secondary"
+    };
+
+    protected override Task OnParametersSetAsync()
+    {
+        station = StationQuery ?? "";
+        check = severity = channel = "";
+        Invalidate();
+        if (StartQuery.HasValue && EndQuery.HasValue)
+        {
+            try { return SetRange(DateTimeOffset.FromUnixTimeMilliseconds(StartQuery.Value), DateTimeOffset.FromUnixTimeMilliseconds(EndQuery.Value)); }
+            catch (ArgumentOutOfRangeException) { error = "Neplatné datum v odkazu."; return Task.CompletedTask; }
+        }
+        return Last(1);
+    }
+
+    private Task Last(int days)
+    {
+        var end = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 60 * 60);
+        return SetRange(end.AddDays(-days), end);
+    }
+
+    private Task SetRange(DateTimeOffset a, DateTimeOffset b)
+    {
+        exactFrom = a; exactTo = b;
+        from = Times.ToLocal(a).DateTime; to = Times.ToLocal(b).DateTime;
+        return Load();
+    }
+
+    private void Invalidate()
+    {
+        busy = false;
+        version++;
+        rows = []; loaded = false; error = null;
+        Apply();
+    }
+
+    private async Task Load()
+    {
+        var id = ++version;
+        var ct = lifetime.Token;
+        loaded = false; busy = true; error = null; saved = false;
+        rows = []; Apply();
+        try
+        {
+            if (from is not DateTime start || to is not DateTime end)
+            { error = "Vyplňte začátek i konec období."; return; }
+            var lower = Times.Resolve(start, exactFrom);
+            var upper = Times.Resolve(end, exactTo);
+            if (Times.ToLocal(lower).DateTime != start || Times.ToLocal(upper).DateTime != end ||
+                upper <= lower || upper - lower > TimeSpan.FromDays(31))
+            { error = "Zkontrolujte místní čas a délku období (nejvýše 31 dnů)."; return; }
+            var list = await Api.GetStationsAsync(ct);
+            var flags = await Api.GetQualityHistoryAsync(lower, upper, ct);
+            if (ct.IsCancellationRequested || version != id) return;
+            stations = list; rows = flags;
+            exactFrom = lower; exactTo = upper;
+            loaded = true;
+            Apply();
+        }
+        catch (Exception) when (!ct.IsCancellationRequested)
+        { if (id == version) error = "Historii se nepodařilo načíst. Ověřte dostupnost a verzi API."; }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        finally { if (id == version) busy = false; }
+    }
+
+    private void Apply()
+    {
+        visible = FlagHistory.Filter(rows, station, check, severity, channel);
+        active = null; page = 0;
+    }
+    private void Move(int step) { page = Math.Clamp(page + step, 0, Math.Max(0, (visible.Count - 1) / Size)); active = null; }
+    private void Clear() { station = check = channel = severity = ""; Apply(); }
+    private void Toggle(AnalysisQualityFlagDto item) => active = active == item ? null : item;
+
+    private async Task Prepare(AnalysisQualityFlagDto item, StationDto target)
+    {
+        if (preparing) return;
+        preparing = true; saved = false; overlap = null;
+        int id = version;
+        var ct = lifetime.Token;
+        var proposal = FlagHistory.Draft(item, target.StationGuid);
+        try
+        {
+            var entries = await Api.GetJournalAsync(proposal.StartsAt, item.IntervalEnd, ct);
+            var matching = entries.Where(a => FlagHistory.Overlaps(a, proposal)).ToList();
+            if (matching.Count > 0) overlap = $"Deník už obsahuje překrývající se záznamy ({matching.Count}). " +
+                string.Join(" · ", matching.Take(3).Select(a => a.Title));
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception) { overlap = "Překryv se stávajícími zápisy se nepodařilo ověřit. Před uložením zkontrolujte deník."; }
+        finally { preparing = false; }
+        if (!ct.IsCancellationRequested && id == version && visible.Contains(item)) draft = proposal;
+    }
+    private void Close() => draft = null;
+    private void AfterSave() { Close(); saved = true; }
+
+    private async Task Export()
+    {
+        if (exporting) return;
+        exporting = true;
+        try
+        {
+            using var stream = new DotNetStreamReference(FlagHistory.Csv(visible));
+            await JS.InvokeVoidAsync("downloadFlagHistory", lifetime.Token, stream);
+        }
+        catch (OperationCanceledException) { }
+        catch (JSException) { error = "Export se nezdařil."; }
+        finally { exporting = false; }
+    }
+
+    public void Dispose() { lifetime.Cancel(); lifetime.Dispose(); }
+}

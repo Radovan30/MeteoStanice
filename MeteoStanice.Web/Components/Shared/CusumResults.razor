@@ -1,0 +1,103 @@
+@inject TimeDisplay Times
+
+<section class="mt-3 mb-3" aria-label="CUSUM pro PM2,5">
+    <h2 class="h5">D5 · CUSUM pro PM2,5</h2>
+    @if (Data.Unavailable is { } reason)
+    {
+        <p class="text-muted">@reason</p>
+    }
+    else if (Data.Stations.Count > 0)
+    {
+        <p class="small mb-2">
+            První polovina dostupné řady určuje obvyklý poměr stanice k ostatním dvěma.
+            Od @Local(Data.Stations[0].Hours[0].Start) sledujeme jeho změnu.
+            Dlouhý alarm může znamenat posun nebo drift. Sám o sobě závadu nepotvrzuje.
+        </p>
+        <div class="table-responsive">
+            <table class="table table-sm table-bordered summary-table">
+                <thead><tr>
+                    <th>Stanice</th><th>Platné hodiny tréninku</th><th>První hodina v alarmu</th>
+                    <th>Úseky alarmu</th><th>Hodiny v alarmu / platné</th><th>Nad mezí C+</th><th>Pod mezí C−</th>
+                </tr></thead>
+                <tbody>
+                    @foreach (var s in Data.Stations)
+                    {
+                        <tr>
+                            <td>@s.StationCode</td><td class="num">@s.TrainingHours</td>
+                            @if (s.ValidHours == 0)
+                            {
+                                <td colspan="5">Chybějí platné hodiny ve druhé polovině.</td>
+                            }
+                            else
+                            {
+                                <td>@(s.FirstAlarm is { } t ? Local(t) : "Bez alarmu")</td>
+                                <td class="num">@s.AlarmStarts</td>
+                                <td class="num">@s.AlarmHours / @s.ValidHours (@Measures.Format(100d * s.AlarmHours / s.ValidHours, 1) %)</td>
+                                <td class="num">@s.Hours.Count(x => x.Alarm && x.Plus > Data.Threshold) h</td>
+                                <td class="num">@s.Hours.Count(x => x.Alarm && x.Minus < -Data.Threshold) h</td>
+                            }
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+        @if (Data.Stations.Any(s => s.FallbackScale))
+        {
+            <p class="small text-warning-emphasis">U stanic @string.Join(", ", Data.Stations.Where(s => s.FallbackScale).Select(s => s.StationCode))
+                vyšla nulová variabilita podle MAD. Náhradní škála 0,000001 může vyvolat alarm i při malé změně. Zvolte delší období.</p>
+        }
+        @if (Data.Stations.Any(s => s.ValidHours > 0))
+        {
+            <div class="d-flex align-items-center gap-2">
+                <label for="d5-station" class="small">Průběh pro stanici</label>
+                <select id="d5-station" class="form-select form-select-sm w-auto" @bind="selected" @bind:after="SelectStation">
+                    @foreach (var s in Data.Stations.Where(s => s.ValidHours > 0))
+                    {
+                        <option value="@s.StationCode">@s.StationCode</option>
+                    }
+                </select>
+            </div>
+            <TimeChart Spec="spec" Title="Hodinové součty C+ a C−" Bounds="bounds" RangeChanged="Zoom" Height="230" />
+            <p class="small text-muted">C+ sleduje růst, C− pokles. Přerušované čáry značí meze ±@Data.Threshold
+                (k = @Measures.Format(Data.K, 1)). Čas označuje začátek hodiny. Mezery v grafu jsou hodiny bez platného porovnání.</p>
+        }
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public CusumResultDto Data { get; set; } = default!;
+    private string? selected;
+    private ChartRange bounds;
+    private ChartSpec spec = new();
+    private ChartSeries[] series = [];
+
+    private string Local(DateTimeOffset t) => Times.ToLocal(t).ToString("d. M. yyyy HH:mm zzz");
+
+    protected override void OnInitialized()
+    {
+        selected = Data.Stations.FirstOrDefault(s => s.ValidHours > 0)?.StationCode;
+        if (selected is not null) SelectStation();
+    }
+
+    private void SelectStation()
+    {
+        var hours = Data.Stations.Single(s => s.StationCode == selected).Hours;
+        bounds = new(hours[0].Start, hours[^1].Start.AddHours(1));
+        ChartSeries Line(string label, string color, Func<CusumHourDto, double> read) => new()
+        {
+            Label = label, Color = color, PointRadius = 1.5,
+            Points = hours.Select(h => new ChartPoint(h.Start.ToUnixTimeMilliseconds(), h.Valid ? read(h) : null)).ToArray()
+        };
+        series = [Line("C+", "#B45309", h => h.Plus), Line("C−", "#0369A1", h => h.Minus)];
+        Zoom(bounds);
+    }
+
+    private void Zoom(ChartRange range) => spec = new()
+    {
+        XMin = range.From.ToUnixTimeMilliseconds(), XMax = range.To.ToUnixTimeMilliseconds(),
+        Series = series, Decimals = 2,
+        YMin = Math.Min(-Data.Threshold, series[1].Points.Min(p => p.Y) ?? 0) * 1.05,
+        YMax = Math.Max(Data.Threshold, series[0].Points.Max(p => p.Y) ?? 0) * 1.05,
+        HLines = [new() { Y = Data.Threshold }, new() { Y = -Data.Threshold }]
+    };
+}

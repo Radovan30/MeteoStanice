@@ -1,0 +1,22 @@
+@inject TimeDisplay Times
+
+@if (Times.LocalChoices(Local) is { Length: 2 } choices)
+{
+    <label class="small">@Label · opakovaná hodina
+        <select class="form-select form-select-sm" value="@Times.Resolve(Local!.Value, Instant).UtcTicks" @onchange="Select">
+            @foreach (var instant in choices)
+            {
+                <option value="@instant.UtcTicks">@instant.ToString("HH:mm 'UTC'zzz")</option>
+            }
+        </select>
+    </label>
+}
+@code {
+    [Parameter] public DateTime? Local { get; set; }
+    [Parameter] public string Label { get; set; } = "";
+    [Parameter] public DateTimeOffset? Instant { get; set; }
+    [Parameter] public EventCallback<DateTimeOffset?> InstantChanged { get; set; }
+
+    private Task Select(ChangeEventArgs args) =>
+        InstantChanged.InvokeAsync(Times.LocalChoices(Local).Single(x => x.UtcTicks.ToString() == args.Value?.ToString()));
+}

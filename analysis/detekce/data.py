@@ -42,14 +42,15 @@ def load(folder: Path, date_from: str | None, date_to: str | None):
     return samples.sort_values(["StationCode", "MeasuredAt"]).reset_index(drop=True), events, labels
 
 
-def reference_labels(folder: Path, events: pd.DataFrame, code: dict, guid: dict, samples: pd.DataFrame) -> pd.DataFrame:  # noqa: ARG001
+def reference_labels(folder: Path, events: pd.DataFrame, code: dict, guid: dict, samples: pd.DataFrame,
+                     *, annotation_file: Path | None = None) -> pd.DataFrame:  # noqa: ARG001
     """Referencni anomalie: technicke stavy z DeviceEvents + rucni anotace (InducedAnomaly, SensorFault)."""
     rows = []
     stations = sorted(samples["StationCode"].dropna().unique())
     for station_id, start, end in undervoltage_windows(samples):
         rows.append({"stanice": code.get(station_id), "od": start, "do": min(end, samples["MeasuredAt"].max()),
                      "zdroj": "SensorSamples.BatteryVoltage", "typ": "podpeti_napajeni", "oblast": "senzor"})
-    files = sorted(folder.glob("StationAnnotations*.csv"))
+    files = [annotation_file] if annotation_file is not None else sorted(folder.glob("StationAnnotations*.csv"))
     if files and files[-1].stat().st_size > 0:
         first = files[-1].read_text(encoding="utf-8-sig")[:3]
         if first == "Id,":

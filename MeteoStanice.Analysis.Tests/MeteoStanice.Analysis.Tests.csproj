@@ -22,4 +22,8 @@
     <None Include="TestData\referencni_priznaky_skore.csv" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <ItemGroup>
+    <ProjectReference Include="../MeteoStanice.Quality/MeteoStanice.Quality.csproj" />
+    <None Include="../analysis/fixtures/pm25/*.csv" Link="pm25/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

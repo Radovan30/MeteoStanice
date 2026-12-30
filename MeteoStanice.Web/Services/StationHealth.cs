@@ -35,7 +35,7 @@ public sealed record StationEvaluation(Health Health, IReadOnlyList<StationIssue
 /// <summary>
 /// Zjednodusene hodnoceni stavu stanice podle StationHealthEvaluator v Monitoru: aktualnost dat,
 /// stav posledniho 10min agregatu, stav senzoru v poslednim 10s vzorku, baterie a nedavne chyby z firmwaru.
-/// Priznaky kvality agregatu a slozitejsi pravidla udalosti Monitoru se zde nevyhodnocuji.
+/// Serverová varování se vztahují pouze k poslednímu agregátu.
 /// </summary>
 public static class StationHealthEvaluator
 {
@@ -50,8 +50,16 @@ public static class StationHealthEvaluator
         if (liveMissing && aggregateMissing)
         {
             string since = liveAge is { } age ? $" (poslední vzorek před {TimeDisplay.Age(age)})" : string.Empty;
-            issues.Add(new(Health.Offline, $"Stanice neposílá data{since}."));
+            issues.Add(new(Health.Offline, $"Chybí aktuální měření{since}."));
             return new(Health.Offline, issues);
+        }
+
+        if (snapshot.Availability is { } status && now - status.CheckedAt <= TimeSpan.FromSeconds(90))
+        {
+            if (status.Stale && (snapshot.Live is null || snapshot.Live.MeasuredAt <= status.CheckedAt.AddSeconds(-120)))
+                issues.Add(new(Health.Warning, "Server nemá čerstvé měření déle než 120 s. Příčina zatím není známá."));
+            if (status.Warnings.Length > 0 && status.IntervalEnd == snapshot.Aggregate?.MeasuredAt)
+                issues.Add(new(Health.Warning, "Poslední agregát obsahuje varování."));
         }
 
         if (liveMissing)

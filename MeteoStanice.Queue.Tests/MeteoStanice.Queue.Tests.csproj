@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <NuGetAudit>false</NuGetAudit>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../MeteoStanice/NanoRawSamples.cs" Link="NanoRawSamples.cs" />
+    <Compile Include="../MeteoStanice/NanoFriendlySensors.cs" Link="NanoFriendlySensors.cs" />
+    <Compile Include="../MeteoStanice/NanoSensorReader.cs" Link="NanoSensorReader.cs" />
+    <Compile Include="../MeteoStanice/Enums.cs" Link="Enums.cs" />
+  </ItemGroup>
+</Project>

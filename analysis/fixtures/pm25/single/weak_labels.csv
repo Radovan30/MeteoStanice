@@ -1,0 +1,2 @@
+type,station,start,end,expected
+weak,003,2026-01-01 02:45:00+00:00,2026-01-01 02:50:00+00:00,none

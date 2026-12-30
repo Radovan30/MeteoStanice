@@ -31,6 +31,11 @@ public static class QualityCatalog
         ["SuddenJump"] = "Skoková změna průměru proti bezprostředně předchozímu intervalu.",
         ["RepeatedConstant"] = "Stejný konstantní průměr ve dvou po sobě jdoucích intervalech.",
         ["ParticleMassOrder"] = "Porušené pořadí PM1 ≤ PM2,5 ≤ PM4 ≤ PM10 (indikuje poškozená data).",
+        ["StatisticalCoverage"] = "Nevyhodnocené kontroly PM2,5 pro nedostatek dat nebo chybějící skupinu stanic.",
+        ["HampelOutlier"] = "Jednostranný Hampelův filtr nad předchozími 31 pozicemi PM2,5.",
+        ["SampleFlatline"] = "Alespoň 30 stejných vzorků PM2,5 bez mezery.",
+        ["ExcessiveNoise"] = "Zvýšený medián absolutních rozdílů sousedních vzorků PM2,5.",
+        ["CrossStationDeviation"] = "Odchylka minutového mediánu PM2,5 od obvyklého poměru ke skupině stanic.",
         ["BatteryContext"] = "Informace: stanice v intervalu hlásila napájení z baterie (orientační detekce podle napětí)."
     };
 

@@ -31,6 +31,27 @@ public sealed class TimeDisplay
         return new DateTimeOffset(unspecified, zone.GetUtcOffset(unspecified));
     }
 
+    public DateTimeOffset[] LocalChoices(DateTime? local)
+    {
+        if (local is null) return [];
+        var clock = DateTime.SpecifyKind(local.Value, DateTimeKind.Unspecified);
+        return zone.IsAmbiguousTime(clock)
+            ? zone.GetAmbiguousTimeOffsets(clock).Select(offset => new DateTimeOffset(clock, offset)).Order().ToArray()
+            : [];
+    }
+
+    public DateTimeOffset Resolve(DateTime local, DateTimeOffset? previous)
+    {
+        if (previous is { } value)
+        {
+            var old = ToLocal(value);
+            if (old.DateTime == local) return value;
+            foreach (var choice in LocalChoices(local))
+                if (choice.Offset == old.Offset) return choice;
+        }
+        return FromLocal(local);
+    }
+
     public DateTime NowLocal() => ToLocal(DateTimeOffset.UtcNow).DateTime;
 
     public string Time(DateTimeOffset value) => ToLocal(value).ToString("HH:mm:ss", Measures.Czech);

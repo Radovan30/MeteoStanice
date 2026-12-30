@@ -20,6 +20,17 @@
     <script src="lib/chartjs/chartjs-adapter-date-fns.bundle.min.js"></script>
     <script src="lib/chartjs/chartjs-plugin-annotation.min.js"></script>
     <script>
+        async function downloadFlagHistory(stream) {
+            const blob = new Blob([await stream.arrayBuffer()], {type: 'text/csv;charset=utf-8'});
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'historie-anomalii.csv';
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 10000);
+        }
         function showJournalDialog(dialog) {
             dialog.addEventListener('cancel', event => {
                 event.preventDefault();

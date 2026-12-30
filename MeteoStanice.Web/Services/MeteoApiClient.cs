@@ -13,6 +13,13 @@ namespace MeteoStanice.Web.Services;
 /// </summary>
 public sealed class MeteoApiClient(HttpClient http)
 {
+    public async Task<StationAvailabilityDto[]> GetAvailabilityAsync(CancellationToken ct)
+        => await http.GetFromJsonAsync<StationAvailabilityDto[]>("api/stations/availability", ct) ?? [];
+
+    public async Task<List<AnalysisQualityFlagDto>> GetQualityHistoryAsync(DateTimeOffset from, DateTimeOffset to, CancellationToken ct)
+        => await http.GetFromJsonAsync<List<AnalysisQualityFlagDto>>(
+            $"api/quality-flags?from={Q(from)}&to={Q(to)}", ct) ?? [];
+
     private const int PageSize = 1000;
 
     /// <summary>Pojistka proti nechtene velkym dotazum: 60 stranek = 60 000 vzorku (asi 7 dni jedne stanice).</summary>
@@ -64,10 +71,11 @@ public sealed class MeteoApiClient(HttpClient http)
 
     /// <summary>Vyhodnoceni obdobi (GET /api/analysis). Pri chybe vraci text odpovedi API.</summary>
     public async Task<(AnalysisResultDto? Result, string? Error)> GetAnalysisAsync(
-        DateTimeOffset from, DateTimeOffset to, IEnumerable<string> stationCodes, CancellationToken ct)
+        DateTimeOffset from, DateTimeOffset to, IEnumerable<string> stationCodes, CancellationToken ct,
+        string model = ModelModes.Default)
     {
         string stations = string.Concat(stationCodes.Select(code => $"&stanice={Uri.EscapeDataString(code)}"));
-        using HttpResponseMessage response = await http.GetAsync($"api/analysis?od={Q(from)}&do={Q(to)}{stations}", ct);
+        using HttpResponseMessage response = await http.GetAsync($"api/analysis?od={Q(from)}&do={Q(to)}&model={Uri.EscapeDataString(model)}{stations}", ct);
         if (!response.IsSuccessStatusCode)
         {
             string body = await response.Content.ReadAsStringAsync(ct);

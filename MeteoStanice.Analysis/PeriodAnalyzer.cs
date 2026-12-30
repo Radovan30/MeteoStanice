@@ -24,20 +24,23 @@ public sealed class DetectionRun
 }
 
 /// <summary>
-/// Vyhodnoceni dat za obdobi: detektory D1-D4 a D7, model D6 (ONNX) a urceni typu vady.
+/// Vyhodnoceni dat za obdobi: detektory D1-D5 a D7, zvolený model PM2,5 a urceni typu vady.
 /// Data se nacitaji s okrajem 3 h pred a za obdobim, aby centrovana okna mela stejny kontext jako v analytickych skriptech.
 /// </summary>
 public sealed class PeriodAnalyzer(IsolationForestModel model)
 {
+    private static readonly Lazy<PmTree> Tree = new(() =>
+        PmTree.Load(Path.Combine(AppContext.BaseDirectory, "Models", "pm25_tree_v1", "tree.json")));
     private static readonly CultureInfo Cz = CultureInfo.GetCultureInfo("cs-CZ");
     private static readonly string[] ParticleChannels = Channels.All.Where(c => c.IsParticle).Select(c => c.Code).ToArray();
 
     /// <summary>Spusti vsechny detektory nad nactenymi vzorky (bez orezu na obdobi).</summary>
     public DetectionRun Detect(IReadOnlyCollection<AnalysisSample> samples, IReadOnlyList<DocumentedAnomaly> annotations,
         CancellationToken ct = default)
-        => Detect(SampleGrid.Build(samples, ct), annotations, ct);
+        => Detect(SampleGrid.Build(samples, ct), annotations, ct, ModelModes.Forest);
 
-    private DetectionRun Detect(SampleGrid grid, IReadOnlyList<DocumentedAnomaly> annotations, CancellationToken ct)
+    private DetectionRun Detect(SampleGrid grid, IReadOnlyList<DocumentedAnomaly> annotations, CancellationToken ct,
+        string mode)
     {
         bool compare = grid.Stations.Count(code => grid.SamplesByStation[code].Any(s => grid.InPeriod(s.MeasuredAt))) >= 3;
         var comparedChannels = new HashSet<string>();
@@ -78,8 +81,8 @@ public sealed class PeriodAnalyzer(IsolationForestModel model)
         segments.AddRange(Detectors.BatteryPower(grid, ct));
         segments.AddRange(Detectors.ParticleOrder(grid, ct));
         List<Segment> undervoltage = Detectors.Undervoltage(grid, ct);
-        List<FeatureRow> features = cross is null ? [] : FeatureBuilder.Build(grid, cross, ct);
-        IReadOnlyList<IntervalScore> scores = features.Count == 0 ? [] : model.Score(features, ct);
+        List<FeatureRow> features = cross is null ? [] : FeatureBuilder.Build(grid, cross, ct, mode != ModelModes.Forest);
+        IReadOnlyList<IntervalScore> scores = mode == ModelModes.Tree || features.Count == 0 ? [] : model.Score(features, ct);
 
         var documented = undervoltage
             .Select(u => new DocumentedAnomaly(u.Station, u.From, u.To, "podpětí", ParticleChannels))
@@ -116,9 +119,10 @@ public sealed class PeriodAnalyzer(IsolationForestModel model)
 
     /// <summary>Vyhodnoti obdobi [from, to) a vrati souhrn po stanicich a seznam udalosti s typem vady.</summary>
     public AnalysisResultDto Analyze(IReadOnlyCollection<AnalysisSample> samples, IReadOnlyList<DocumentedAnomaly> annotations,
-        DateTimeOffset from, DateTimeOffset to, CancellationToken ct = default)
+        DateTimeOffset from, DateTimeOffset to, CancellationToken ct = default, string mode = ModelModes.Default)
     {
-        DetectionRun run = Detect(SampleGrid.Build(samples, from, to, ct), annotations, ct);
+        if (!ModelModes.IsValid(mode)) throw new ArgumentOutOfRangeException(nameof(mode));
+        DetectionRun run = Detect(SampleGrid.Build(samples, from, to, ct), annotations, ct, mode);
         bool InWindow(DateTimeOffset a, DateTimeOffset b) => a < to && b >= from;
 
         var result = new AnalysisResultDto
@@ -126,8 +130,10 @@ public sealed class PeriodAnalyzer(IsolationForestModel model)
             From = from,
             To = to,
             GeneratedAt = DateTimeOffset.UtcNow,
-            ModelVersion = model.Version,
-            ModelThreshold = model.Threshold,
+            ModelMode = mode,
+            Cusum = CusumDetector.Evaluate(run.Grid, ct),
+            ModelVersion = mode == ModelModes.Tree ? Tree.Value.Version : model.Version,
+            ModelThreshold = mode == ModelModes.Tree ? Tree.Value.MinimumShare : model.Threshold,
         };
 
         // D6: navazujici intervaly nad prahem jedne stanice tvori segment
@@ -287,9 +293,46 @@ public sealed class PeriodAnalyzer(IsolationForestModel model)
             }));
         }
 
+        // Preserve the established D6 series and rule-based events. Show experimental suggestions
+        // separately so they can neither remove a real warning nor overwrite a documented diagnosis.
+        if (mode != ModelModes.Forest)
+        {
+            PmTree tree = Tree.Value;
+            result.TreeVersion = tree.Version;
+            result.TreeThreshold = tree.MinimumShare;
+            var forestAlerts = run.Scores.Where(s => s.IsAnomaly)
+                .Select(s => (s.Station, s.IntervalStart)).ToHashSet();
+            foreach (FeatureRow row in run.Features)
+            {
+                ct.ThrowIfCancellationRequested();
+                bool forest = forestAlerts.Contains((row.Station, row.IntervalStart));
+                string? kind = null;
+                double? share = null;
+                if (row.TreeInputs is { } inputs)
+                {
+                    result.TreeIntervals++;
+                    var prediction = tree.Predict(inputs);
+                    if (prediction.Kind != "background" && prediction.Share >= tree.MinimumShare)
+                    {
+                        kind = prediction.Kind;
+                        share = prediction.Share;
+                    }
+                }
+                if (forest || kind != null)
+                    result.ModelFindings.Add(new(row.Station, row.IntervalStart, forest, row.TreeInputs != null, kind, share));
+            }
+            result.ModelFindings = result.ModelFindings.OrderByDescending(x => x.Start).ThenBy(x => x.StationCode).ToList();
+            if (result.TreeIntervals == 0)
+                result.Notes.Add("Strom nebylo možné vyhodnotit. Potřebuje tři souběžné stanice a platné vstupy včetně sousedních vzorků PM2,5.");
+            else if (result.TreeIntervals < run.Features.Count)
+                result.Notes.Add($"Pro {run.Features.Count - result.TreeIntervals} intervalů chybějí vstupy stromu.");
+        }
+
         if (result.Stations.Count(s => s.ReceivedSamples > 0) < 3)
         {
-            result.Notes.Add("D3 a D6 nebyly vyhodnoceny. Potřebují data alespoň tří stanic umístěných vedle sebe.");
+            result.Notes.Add(mode == ModelModes.Tree
+                ? "D3 vyžaduje alespoň tři sousední stanice."
+                : "D3 a D6 nebyly vyhodnoceny. Potřebují data alespoň tří stanic umístěných vedle sebe.");
         }
         else
         {
@@ -297,7 +340,7 @@ public sealed class PeriodAnalyzer(IsolationForestModel model)
             {
                 result.Notes.Add("Pomlčka u D3 znamená, že pro danou veličinu chybí dostatek souběžných platných měření.");
             }
-            if (result.Scores.Count == 0)
+            if (mode != ModelModes.Tree && result.Scores.Count == 0)
             {
                 result.Notes.Add("Pro model D6 chybí ve zvoleném období celý desetiminutový interval s potřebnými vstupy.");
             }

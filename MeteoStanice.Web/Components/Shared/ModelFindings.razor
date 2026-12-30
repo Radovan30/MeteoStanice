@@ -1,0 +1,66 @@
+@inject TimeDisplay Times
+
+<section class="mt-3 mb-3" aria-label="Experimentální porovnání modelů">
+    <h2 class="h5">PM2,5 · @(Hybrid ? "Kombinace modelů" : "Rozhodovací strom")</h2>
+    <p class="mb-1">Strom @Result.TreeVersion vyhodnotil <b>@Result.TreeIntervals</b> intervalů.
+        @if (Hybrid)
+        {
+            <span>Isolation Forest vyhodnotil <b>@Result.Scores.Count</b> intervalů.
+                Oba modely označily @Both, pouze Isolation Forest @(Forest - Both), pouze strom @(Proposals - Both).</span>
+        }
+    </p>
+    <p class="text-muted small mb-2">
+        Strom navrhuje podobnost se simulovanou poruchou při váženém podílu třídy v listu alespoň @Percent(Result.TreeThreshold).
+        Jde o experimentální odhad, který nepotvrzuje příčinu. Přednost mají doložené údaje z deníku.
+        @if (Hybrid)
+        {
+            <span>Stačí označení jedním modelem. Pokud strom nenavrhne typ, nález Isolation Forest zůstane viditelný.</span>
+        }
+        Výsledky stromu jsou pouze zde. Původní pravidla se vyhodnocují samostatně.
+    </p>
+    @if (Result.ModelFindings.Count > 0)
+    {
+        <div class="d-flex align-items-center gap-2">
+            <strong class="me-auto">Označené intervaly @(page * Size + 1)–@Math.Min((page + 1) * Size, Result.ModelFindings.Count) z @Result.ModelFindings.Count</strong>
+            <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@(page == 0)" @onclick="() => page--">Předchozí</button>
+            <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@((page+1)*Size >= Result.ModelFindings.Count)" @onclick="() => page++">Další</button>
+        </div>
+        <div class="table-responsive">
+            <table class="table table-sm">
+                <thead><tr><th>Začátek 10 min</th><th>Stanice</th><th>Označil</th><th>Návrh typu</th><th>Podíl v listu</th></tr></thead>
+                <tbody>
+                    @foreach (var finding in Result.ModelFindings.Skip(page * Size).Take(Size))
+                    {
+                        <tr>
+                            <td>@Times.ToLocal(finding.Start).ToString("d. M. yyyy HH:mm zzz")</td><td>@finding.StationCode</td>
+                            <td>@(finding.ForestAlert ? finding.ProposedKind == null ? "Isolation Forest" : "Oba modely" : "Strom")</td>
+                            <td>@(finding.TreeEvaluated ? Label(finding.ProposedKind) : "Chybí vstupy stromu")</td>
+                            <td>@Percent(finding.LeafShare)</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+    else if (Result.TreeIntervals > 0)
+    {
+        <p>Žádný interval nepřekročil zvolené meze modelů.</p>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public AnalysisResultDto Result { get; set; } = default!;
+    private const int Size = 10;
+    private int page;
+    private bool Hybrid => Result.ModelMode == ModelModes.Hybrid;
+    private int Forest => Result.ModelFindings.Count(r => r.ForestAlert);
+    private int Proposals => Result.ModelFindings.Count(r => r.ProposedKind != null);
+    private int Both => Result.ModelFindings.Count(r => r.ForestAlert && r.ProposedKind != null);
+    private static string Percent(double? value) => value.HasValue ? value.Value.ToString("P1", Measures.Czech) : "–";
+    private static string Label(string? kind) => kind switch
+    {
+        "mimo_rozsah" => "Mimo rozsah", "spicka" => "Špička", "sum" => "Zvýšený šum",
+        "posun" => "Posun", "zamrznuti" => "Zamrznutí", "drift" => "Drift",
+        _ => "Typ neurčen"
+    };
+}

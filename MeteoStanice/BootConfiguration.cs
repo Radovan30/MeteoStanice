@@ -71,7 +71,7 @@ namespace MeteoStanice
     /// </summary>
     public sealed class StationConfigurationService
     {
-        public const string CurrentFirmwareVersion = "0.4.1";
+        public const string CurrentFirmwareVersion = "0.4.2";
         // Default setup window length after boot.
         private const int DefaultProvisioningWindowMilliseconds = 60000;
         private const string DefaultProvisioningPassword = "12345678";

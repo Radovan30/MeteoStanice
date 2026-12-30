@@ -109,6 +109,33 @@ else
                     </ul>
                 }
 
+                @if (snapshot.Availability is { } check && now - check.CheckedAt <= TimeSpan.FromSeconds(90))
+                {
+                    @if (check.IntervalEnd is { } time && check.Skipped is { Length: > 0 })
+                    {
+                        <small class="text-muted d-block">Nevyhodnoceno k @Times.Short(time) (chybí data nebo skupina stanic) ·
+                            @string.Join(", ", check.Skipped.Select(AnalysisLabels.QualityCheck))</small>
+                    }
+                    @if (check.IntervalEnd is { } end && check.Warnings.Length > 0)
+                    {
+                        <div class="alert alert-warning py-2 mb-1">
+                            <strong>Ke kontrole · @Times.Short(end)</strong>
+                            <ul class="mb-1">
+                                @foreach (var code in check.Warnings)
+                                {
+                                    <li>@AnalysisLabels.QualityCheck(code)</li>
+                                }
+                            </ul>
+                            <a href="@FlagHistory.Link(snapshot.Station.StationCode, end)">Historie anomálií</a> ·
+                            <a href="vyhodnoceni">Vyhodnocení</a>
+                        </div>
+                    }
+                }
+                else
+                {
+                    <small class="text-muted">Aktuální kontrola serveru není dostupná.</small>
+                }
+
                 <footer class="station-foot">
                     @if (snapshot.Live is { } sample)
                     {

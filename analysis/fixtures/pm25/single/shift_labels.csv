@@ -1,0 +1,2 @@
+type,station,start,end,expected
+shift,002,2026-01-01 01:50:00+00:00,2026-01-01 02:00:00+00:00,CrossStationDeviation

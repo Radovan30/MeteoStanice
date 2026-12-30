@@ -1,0 +1,66 @@
+@implements IDisposable
+@inject MeteoApiClient Api
+@inject IOptions<WebOptions> Options
+<div class="p-2">
+    @if (message != null)
+    {
+        <span role="status">@message</span>
+    }
+    else if (spec != null && quantity != null)
+    {
+        <TimeChart Spec="spec" Title="@($"{quantity.Label} [{quantity.Unit}]")" Bounds="bounds" RangeChanged="Zoom" Height="260" />
+        <small class="text-muted">Zvýrazněno je celých deset minut. Graf ukazuje dostupné vzorky bez uživatelských korekcí, půl hodiny před a po intervalu.</small>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public AnalysisQualityFlagDto Flag { get; set; } = default!;
+    [Parameter, EditorRequired] public StationDto Station { get; set; } = default!;
+    [Parameter, EditorRequired] public IReadOnlyList<StationDto> Stations { get; set; } = [];
+    private readonly CancellationTokenSource lifetime = new();
+    private ChartRange bounds;
+    private ChartSpec? spec;
+    private readonly List<ChartSeries> series = [];
+    private ChannelInfo? quantity;
+    private string? message = "Načítám vzorky…";
+
+    protected override async Task OnInitializedAsync()
+    {
+        var ct = lifetime.Token;
+        string code = FlagHistory.ChartChannel(Flag.Channel);
+        quantity = FlagHistory.Quantity(code);
+        if (quantity is null) { message = "Tento kanál nemá číselný průběh."; return; }
+        bounds = new(Flag.IntervalEnd.AddMinutes(-40), Flag.IntervalEnd.AddMinutes(30));
+        try
+        {
+            foreach (var station in Stations)
+            {
+                if (station != Station && (Flag.Check != "CrossStationDeviation" || !station.IsActive)) continue;
+                var values = await Api.GetSamplesAsync(station.StationGuid, bounds.From, bounds.To, ct);
+                ct.ThrowIfCancellationRequested();
+                var points = SeriesBuilder.Points(values.Select(s => (s.MeasuredAt, FlagHistory.Value(s, code))), TimeSpan.FromSeconds(15));
+                if (points.Count == 0) continue;
+                series.Add(new ChartSeries {
+                    Label = station.StationCode, Color = Options.Value.StationColor(series.Count),
+                    Points = points, Width = station == Station ? 2 : 1, PointRadius = 1
+                });
+            }
+            if (series.Count == 0) { message = "V okolí příznaku nejsou dostupné platné vzorky."; return; }
+            message = null;
+            Zoom(bounds);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception) { message = "Vzorky pro graf se nepodařilo načíst."; }
+    }
+
+    private void Zoom(ChartRange range) => spec = new ChartSpec {
+        Unit = quantity!.Unit, Decimals = quantity.Decimals, Series = series,
+        XMin = range.From.ToUnixTimeMilliseconds(), XMax = range.To.ToUnixTimeMilliseconds(),
+        Boxes = [new ChartBox {
+            XMin = Flag.IntervalEnd.AddMinutes(-10).ToUnixTimeMilliseconds(), XMax = Flag.IntervalEnd.ToUnixTimeMilliseconds(),
+            Label = AnalysisLabels.QualityCheck(Flag.Check)
+        }]
+    };
+
+    public void Dispose() { lifetime.Cancel(); lifetime.Dispose(); }
+}

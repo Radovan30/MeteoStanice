@@ -7,7 +7,6 @@ using MeteoStanice.Data.Entities;
 using MeteoStanice.Quality;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Storage;
 
 namespace MeteoStanice.Api.Services;
 
@@ -17,7 +16,8 @@ namespace MeteoStanice.Api.Services;
 public sealed class SensorSampleAggregationService(
     MeteoDbContext dbContext,
     MeasurementQualityService qualityService,
-    IHubContext<MeteoHub> meteoHubContext)
+    IHubContext<MeteoHub> meteoHubContext,
+    IConfiguration? configuration = null)
 {
     private const long AggregationLockKey = 0x4D4554454F414747L;
     private static readonly TimeSpan Interval = TimeSpan.FromMinutes(10);
@@ -29,56 +29,101 @@ public sealed class SensorSampleAggregationService(
         IEnumerable<DateTimeOffset> sampleTimes,
         CancellationToken ct)
     {
-        // Only a sample of an already closed interval (late delivery from the flash queue) changes a
-        // stored aggregate: rebuild its interval and the following one (whose jump check compares with it).
-        // A sample of the still open interval needs no rebuild; the periodic worker closes the interval.
-        // With one upload every 10 s per station this avoids a rebuild transaction on every request.
-        DateTimeOffset now = DateTimeOffset.UtcNow;
-        HashSet<DateTimeOffset> intervalStarts = [];
-        foreach (DateTimeOffset sampleTime in sampleTimes)
+        var closed = sampleTimes.Select(AlignIntervalStart).Where(t => t < AlignIntervalStart(DateTimeOffset.UtcNow))
+            .Distinct().ToArray();
+        if (closed.Length == 0) return;
+        // Save the source window and its dependants atomically. After a rollback the
+        // raw-count mismatch is still visible to the recovery scan. Newest chunks first
+        // so dependencies in a later chunk have already been repaired if interrupted.
+        foreach (var batch in closed.OrderDescending().Chunk(36))
+            await PersistAsync(station, batch, true, ct);
+    }
+
+    private async Task<Station[]> GetGroupAsync(Station station, CancellationToken ct)
+    {
+        string[] codes = (configuration?["Quality:CoLocatedStations"] ?? "").Split(',',
+            StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (codes.Distinct().Count() != 3 || !codes.Contains(station.StationCode) || !station.IsActive)
+            return [station];
+        var stations = await dbContext.Stations.Where(s => s.IsActive && codes.Contains(s.StationCode)).ToArrayAsync(ct);
+        return stations.Length == 3 ? stations : [station];
+    }
+
+    public async Task CloseAsync(Station station, DateTimeOffset start, CancellationToken ct)
+    {
+        if (start != AlignIntervalStart(start) || start.Add(Interval) > DateTimeOffset.UtcNow)
+            throw new ArgumentOutOfRangeException(nameof(start));
+        await PersistAsync(station, [start], false, ct);
+    }
+
+    private async Task<Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction> LockSnapshotAsync(CancellationToken ct)
+    {
+        // Waiting inside a repeatable-read snapshot could read pre-lock aggregates.
+        // On contention discard that snapshot and try with a fresh transaction.
+        while (true)
         {
-            DateTimeOffset currentStart = AlignIntervalStart(sampleTime);
-            if (currentStart.Add(Interval) > now)
+            var tx = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
+            try
             {
-                continue;
+                if (await dbContext.Database.SqlQuery<bool>(
+                    $"SELECT pg_try_advisory_xact_lock({AggregationLockKey}) AS \"Value\"").SingleAsync(ct))
+                    return tx;
             }
-
-            intervalStarts.Add(currentStart);
-            intervalStarts.Add(currentStart.Add(Interval));
-        }
-
-        foreach (DateTimeOffset intervalStart in intervalStarts.OrderBy(value => value))
-        {
-            DateTimeOffset intervalEnd = intervalStart.Add(Interval);
-            if (intervalEnd > now)
+            catch
             {
-                continue;
+                await tx.DisposeAsync();
+                throw;
             }
-
-            MeasurementDto? dto = await RebuildIntervalAsync(station, intervalStart, intervalEnd, ct);
-            if (dto is null)
-            {
-                continue;
-            }
-
-            await meteoHubContext.Clients.All.SendAsync(
-                MeteoHub.MeasurementReceivedMethod,
-                dto,
-                ct);
+            await tx.DisposeAsync();
+            await Task.Delay(100, ct);
         }
     }
 
-    private async Task<MeasurementDto?> RebuildIntervalAsync(
+    private async Task PersistAsync(Station station, DateTimeOffset[] batch, bool repair, CancellationToken ct)
+    {
+        dbContext.ChangeTracker.Clear();
+        await using var transaction = await LockSnapshotAsync(ct);
+        var group = await GetGroupAsync(station, ct);
+        Guid[] ids = group.Select(x => x.Id).ToArray();
+        int last = group.Length == 3 ? IntervalQuality.HistoryMinutes / 10 : 1;
+        var until = AlignIntervalStart(DateTimeOffset.UtcNow);
+        // The worker can cross another boundary while waiting for the lock.
+        bool cascade = repair || batch[0].Add(Interval) < until;
+        var starts = new SortedSet<DateTimeOffset>(batch.Where(t => t < until));
+        void AddDependants(DateTimeOffset t)
+        {
+            for (int i = 1; i <= last && t.AddMinutes(i * 10) < until; i++)
+                starts.Add(t.AddMinutes(i * 10));
+        }
+        if (cascade)
+            foreach (var t in batch) AddDependants(t);
+        List<MeasurementDto> changed = [];
+        while (starts.Count != 0)
+        {
+            var start = starts.Min;
+            starts.Remove(start);
+            foreach (var member in group)
+            {
+                var (dto, countChanged) = await RebuildIntervalAsync(member, start, start.Add(Interval), ids, ct);
+                // Fixing B as a side effect of A also consumes B's recovery marker.
+                // Its own forward dependencies must be repaired in the same commit.
+                if (countChanged) AddDependants(start);
+                if (dto != null) changed.Add(dto);
+                dbContext.ChangeTracker.Clear();
+            }
+        }
+        await transaction.CommitAsync(ct);
+        foreach (var dto in changed)
+            await meteoHubContext.Clients.All.SendAsync(MeteoHub.MeasurementReceivedMethod, dto, ct);
+    }
+
+    private async Task<(MeasurementDto? Dto, bool CountChanged)> RebuildIntervalAsync(
         Station station,
         DateTimeOffset intervalStart,
         DateTimeOffset intervalEnd,
+        Guid[] group,
         CancellationToken ct)
     {
-        await using IDbContextTransaction transaction = await dbContext.Database.BeginTransactionAsync(ct);
-        await dbContext.Database.ExecuteSqlInterpolatedAsync(
-            $"SELECT pg_advisory_xact_lock({AggregationLockKey})",
-            ct);
-
         List<SensorSample> samples = await dbContext.SensorSamples
                 .AsNoTracking()
                 .Where(item => item.StationId == station.Id
@@ -87,15 +132,12 @@ public sealed class SensorSampleAggregationService(
                 .OrderBy(item => item.MeasuredAt)
                 .ToListAsync(ct);
 
-        if (samples.Count == 0)
-        {
-            await transaction.CommitAsync(ct);
-            return null;
-        }
+        if (samples.Count == 0) return (null, false);
 
         long sequenceNumber = CreateSequenceNumber(intervalEnd);
         Measurement? measurement = await dbContext.Measurements
-                .Include(item => item.QualityFlags)
+                .Include(item => item.QualityFlags).ThenInclude(f => f.QualityCheck)
+                .Include(item => item.QualityFlags).ThenInclude(f => f.SensorChannel)
                 .SingleOrDefaultAsync(item => item.StationId == station.Id
                     && item.SequenceNumber == sequenceNumber, ct);
 
@@ -105,18 +147,12 @@ public sealed class SensorSampleAggregationService(
         {
             measurement = new Measurement
             {
-                Station = station,
+                StationId = station.Id,
                 SequenceNumber = sequenceNumber,
                 CreatedAt = DateTimeOffset.UtcNow
             };
             dbContext.Measurements.Add(measurement);
         }
-        else
-        {
-            dbContext.MeasurementQualityFlags.RemoveRange(measurement.QualityFlags);
-            measurement.QualityFlags.Clear();
-        }
-
         ApplyAggregate(measurement, samples, intervalEnd);
 
         // Jump and repeated-constant checks compare only with the directly preceding interval;
@@ -126,14 +162,22 @@ public sealed class SensorSampleAggregationService(
                 .Where(item => item.StationId == station.Id && item.MeasuredAt == intervalStart)
                 .FirstOrDefaultAsync(ct);
 
-        IReadOnlyList<QualityFlagCandidate> flags = qualityService.Evaluate(measurement, previousMeasurement);
+        var flags = qualityService.Evaluate(measurement, previousMeasurement).ToList();
+        var since = intervalStart.AddMinutes(group.Length == 3 ? -IntervalQuality.HistoryMinutes : -6);
+        var context = await dbContext.SensorSamples.AsNoTracking()
+            .Where(x => group.Contains(x.StationId) && x.MeasuredAt >= since && x.MeasuredAt < intervalEnd)
+            .Select(x => new PmObservation(x.StationId, x.MeasuredAt, x.Pm25, x.Sps30Status)).ToListAsync(ct);
+        flags.AddRange(IntervalQuality.Evaluate(station.Id, intervalEnd, context, group));
+        var old = measurement.QualityFlags.Select(f => f.Id).ToHashSet();
         int storedFlagCount = await AddQualityFlagsAsync(measurement, flags, ct);
         await dbContext.SaveChangesAsync(ct);
-        await transaction.CommitAsync(ct);
 
-        // Notify clients only about a new interval or an interval that received new samples.
-        bool changed = isNew || previousSampleCount != measurement.ReceivedSampleCount;
-        return changed ? MeasurementMapper.ToDto(measurement, station, storedFlagCount) : null;
+
+        // A late sample on another station can change flags without changing the sample count.
+        bool changed = isNew || previousSampleCount != measurement.ReceivedSampleCount ||
+            !old.SetEquals(measurement.QualityFlags.Select(f => f.Id));
+        return (changed ? MeasurementMapper.ToDto(measurement, station, storedFlagCount) : null,
+            isNew || previousSampleCount != measurement.ReceivedSampleCount);
     }
 
     private static void ApplyAggregate(
@@ -230,6 +274,7 @@ public sealed class SensorSampleAggregationService(
     {
         Dictionary<string, SensorChannel> channels = new(StringComparer.OrdinalIgnoreCase);
         Dictionary<string, QualityCheck> checks = new(StringComparer.OrdinalIgnoreCase);
+        var remaining = measurement.QualityFlags.ToDictionary(f => (f.SensorChannel.Code, f.QualityCheck.Code));
         int stored = 0;
 
         foreach (QualityFlagCandidate flag in flags)
@@ -271,6 +316,14 @@ public sealed class SensorSampleAggregationService(
                 channels.Add(flag.ChannelCode, channel);
             }
 
+            if (remaining.Remove((channel.Code, check.Code), out var existing))
+            {
+                existing.Message = flag.Message;
+                existing.Severity = flag.Severity;
+                stored++;
+                continue;
+            }
+
             dbContext.MeasurementQualityFlags.Add(new MeasurementQualityFlag
             {
                 Measurement = measurement,
@@ -283,6 +336,7 @@ public sealed class SensorSampleAggregationService(
             stored++;
         }
 
+        dbContext.MeasurementQualityFlags.RemoveRange(remaining.Values);
         return stored;
     }
 
@@ -292,7 +346,7 @@ public sealed class SensorSampleAggregationService(
     private static bool IsStatus(string value, string expected)
         => string.Equals(value, expected, StringComparison.OrdinalIgnoreCase);
 
-    private static DateTimeOffset AlignIntervalStart(DateTimeOffset value)
+    internal static DateTimeOffset AlignIntervalStart(DateTimeOffset value)
     {
         long ticks = value.ToUniversalTime().Ticks;
         long intervalTicks = Interval.Ticks;

@@ -47,7 +47,7 @@ def _allowed(pm, start, end, real_labels, placed):
     return len(window) > 0 and bool((window.notna().mean() >= 0.9).all())
 
 
-def inject(samples: pd.DataFrame, pm: pd.DataFrame, real_labels: pd.DataFrame, cut: pd.Timestamp, seed: int):
+def inject(samples: pd.DataFrame, pm: pd.DataFrame, real_labels: pd.DataFrame, cut: pd.Timestamp, seed: int, *, kinds=None):
     rng = np.random.default_rng(seed)
     stations = list(pm.columns)
     test = pm.loc[cut:]
@@ -58,7 +58,7 @@ def inject(samples: pd.DataFrame, pm: pd.DataFrame, real_labels: pd.DataFrame, c
     # má nanosekundovou přesnost, kterou musí pojmout i cílový sloupec.
     out["CreatedAt"] = out["CreatedAt"].dt.as_unit("ns")
     placed = []
-    for kind in rng.permutation(list(TYPY)):
+    for kind in rng.permutation(list(TYPY if kinds is None else kinds)):
         duration = _duration(rng, kind)
         for _ in range(5000):
             start = (first + (last - duration - first) * rng.random()).floor("10s")

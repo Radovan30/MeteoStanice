@@ -12,10 +12,12 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="MeteoStanice.Analysis.Tests" />
     <ProjectReference Include="..\MeteoStanice.Contracts\MeteoStanice.Contracts.csproj" />
   </ItemGroup>
 
   <ItemGroup>
+    <None Update="Models/pm25_tree_v1/tree.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <!-- Ulozeny model D6 (provozni verze) z analysis/model/provozni. -->
     <None Include="Models\iforest_v1\model.onnx" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Models\iforest_v1\model_meta.json" CopyToOutputDirectory="PreserveNewest" />
